@@ -35,6 +35,46 @@ mod show;
 #[cfg(test)]
 pub(in crate::window) use close::{quit_cleanup_hook_core, should_defer_close_for_quit_cleanup, should_park_released_gpu};
 
+fn offscreen_work(
+    app: &mut dyn WindowApp,
+    clipboard: &mut crate::clipboard::Client,
+    gpu: Option<(&crate::render::Gpu, &mut crate::render::Renderer)>,
+) -> Option<crate::compose::OffscreenUpdate> {
+    let result = app.compositor_offscreen_wake(gpu)?;
+    clipboard.flush_core(app.rt_mut());
+    Some(result)
+}
+
+#[cfg(test)]
+#[test]
+fn offscreen_key_effects_flush_without_requesting_a_draw() {
+    use crate::{App, AppSpec, Compositor, Frame, Key, KeyEvent, Mods, Runtime, el};
+    use crate::compose::OffscreenUpdate;
+    use super::app::TypedWindowApp;
+
+    struct OffscreenCopy;
+    impl Compositor<()> for OffscreenCopy {
+        fn render(&mut self, _: &mut Frame<'_, ()>) { panic!("unexpected surface draw"); }
+        fn offscreen_wake(
+            &mut self, rt: &mut Runtime<()>, _: Option<(&crate::render::Gpu, &mut crate::render::Renderer)>,
+        ) -> Option<OffscreenUpdate> {
+            rt.frame(0.0);
+            Some(OffscreenUpdate { redraw: false, used_window_renderer: false })
+        }
+    }
+
+    let mut spec = AppSpec::new("Offscreen copy", (300.0, 100.0), || (), |_, _| el());
+    spec.on_key = Some(|_, _, tx| { tx.copy("offscreen copy"); true });
+    let mut app = TypedWindowApp::from_app(App::new(spec).compositor(OffscreenCopy), std::sync::Arc::new(|| {}));
+    let memory = crate::clipboard::memory();
+    let mut clipboard = crate::clipboard::Client::default();
+    clipboard.use_memory(&memory);
+    app.rt.key(KeyEvent { key: Key::Text("c".into()), mods: Mods::default() });
+    let result = offscreen_work(&mut app, &mut clipboard, None).unwrap();
+    assert!(!result.redraw);
+    assert_eq!(memory.text().as_deref().map(String::as_str), Some("offscreen copy"));
+}
+
 /// What `Host::shell` does with the pending shell, user-close, and minimize requests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::window) enum ShellCloseAction {
@@ -446,12 +486,20 @@ impl Host {
         // After the show it may follow; `focus` and `minimize` are last-wins (`AppHandle`).
         if requests.activation == Some(Activation::Minimize) { self.app.rt_mut().minimize_step(MinimizeEvent::Asked); }
         self.shell(event_loop);
-        let offscreen_changed = wake && self.win.is_some() && !event_loop.exiting()
-            && self.app.compositor_offscreen_wake(self.gpu.as_mut().map(|(gpu, renderer)| (&**gpu, renderer)));
-        if offscreen_changed {
-            self.clipboard.flush_core(self.app.rt_mut());
-            self.shell(event_loop);
+        let offscreen = if wake && self.win.is_some() && !event_loop.exiting() {
+            offscreen_work(&mut *self.app, &mut self.clipboard, self.gpu.as_mut().map(|(gpu, renderer)| (&**gpu, renderer)))
+        } else {
+            None
+        };
+        if offscreen.as_ref().is_some_and(|result| result.used_window_renderer) && let Some(w) = &mut self.win {
+            w.damage.reset();
+            w.presented = None;
         }
+        if offscreen.is_some() {
+            self.shell(event_loop);
+            self.app.compositor_offscreen_wake_finished();
+        }
+        let offscreen_changed = offscreen.is_some_and(|result| result.redraw);
         // A pop-up or file dialog a quiet update asked for may have been answered at once.
         let answered = quiet && ((!stale_before && self.app.rt().needs_commit()) || self.app.rt().has_pending_input());
         if quiet { self.clipboard.flush_core(self.app.rt_mut()); }
