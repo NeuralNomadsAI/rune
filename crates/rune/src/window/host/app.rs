@@ -58,7 +58,8 @@ pub(crate) trait WindowApp {
     /// `Compositor::partial_frames`.
     fn compositor_partial_frames(&self) -> bool;
     fn render_compositor(&mut self, args: CompositorFrame<'_>) -> bool;
-    fn compositor_offscreen_wake(&mut self, gpu: Option<(&crate::render::Gpu, &mut crate::render::Renderer)>) -> bool;
+    fn compositor_offscreen_wake(&mut self, gpu: Option<(&crate::render::Gpu, &mut crate::render::Renderer)>) -> Option<crate::compose::OffscreenUpdate>;
+    fn compositor_offscreen_wake_finished(&mut self);
     fn release_compositor_gpu(&mut self);
     fn inspect_frame(&mut self);
     fn text_idle_owed(&self) -> bool;
@@ -548,8 +549,14 @@ impl<S: 'static> WindowApp for TypedWindowApp<S> {
         self.rt.with_runtime_mut(|rt| crate::frame::compositor::render(Some(comp), rt, args))
     }
 
-    fn compositor_offscreen_wake(&mut self, gpu: Option<(&crate::render::Gpu, &mut crate::render::Renderer)>) -> bool {
-        self.comp.as_mut().is_some_and(|c| c.offscreen_wake(&mut self.rt, gpu))
+    fn compositor_offscreen_wake(&mut self, gpu: Option<(&crate::render::Gpu, &mut crate::render::Renderer)>) -> Option<crate::compose::OffscreenUpdate> {
+        self.comp.as_mut()?.offscreen_wake(&mut self.rt, gpu)
+    }
+
+    fn compositor_offscreen_wake_finished(&mut self) {
+        if let Some(c) = self.comp.as_mut() {
+            c.offscreen_wake_finished(&self.rt);
+        }
     }
 
     fn release_compositor_gpu(&mut self) {
