@@ -494,7 +494,8 @@ impl Host {
             w.presented = None;
         }
         if offscreen.is_some() {
-            self.shell(event_loop);
+            // Automation must never open a native menu or picker which may activate its owner.
+            self.shell_with_native_dialogs(event_loop, false);
             self.app.compositor_offscreen_wake_finished();
         }
         let offscreen_changed = offscreen.is_some_and(|result| result.redraw);
@@ -598,8 +599,14 @@ impl Host {
     /// Carries out what a handler or update asked with `Tx::close_window` / `Tx::quit`, then
     /// opens the pop-up menu it asked for, if the window is still there to open it over.
     pub(in crate::window) fn shell(&mut self, event_loop: &ActiveEventLoop) {
+        self.shell_with_native_dialogs(event_loop, true);
+    }
+
+    fn shell_with_native_dialogs(&mut self, event_loop: &ActiveEventLoop, native_dialogs: bool) {
         #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
-        self.flush_deferred_open_urls(Some(event_loop));
+        if native_dialogs {
+            self.flush_deferred_open_urls(Some(event_loop));
+        }
         self.apply_tx_macos_document();
         self.show_title();
         self.apply_tx_color_scheme();
@@ -678,7 +685,7 @@ impl Host {
                 }
             }
             let shown = self.win.as_ref().filter(|_| self.life.shown());
-            let window = shown.map(|w| &w.window);
+            let window = shown.filter(|_| native_dialogs).map(|w| &w.window);
             if self.app.popup_open(&mut self.popup, window, paints) && let Some(w) = shown { w.request_redraw(); }
             if self.file_dialog.open_core(self.app.rt_mut(), window.map(|w| &**w)) && let Some(w) = shown { w.request_redraw(); }
             // A callback that ran (a menu that couldn't open) may have asked to close, quit or
