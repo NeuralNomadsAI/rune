@@ -1,0 +1,72 @@
+# Probe, not for upstream: does a Rune app draw in the iOS simulator of a GitHub-hosted Mac?
+# Builds two examples for the simulator, launches each and uploads a screenshot.
+name: ios sim probe
+
+on:
+  push:
+    branches: [ios/sim-probe]
+
+permissions:
+  contents: read
+
+jobs:
+  sim:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Host, Xcode, simulators and Metal
+        run: |
+          sw_vers; uname -m; xcodebuild -version
+          xcrun simctl list runtimes
+          cat > /tmp/metal.swift <<'EOF'
+          import Metal
+          print("default device:", MTLCreateSystemDefaultDevice()?.name ?? "nil")
+          print("all devices:", MTLCopyAllDevices().map { $0.name })
+          EOF
+          swiftc /tmp/metal.swift -o /tmp/metal && /tmp/metal
+
+      - name: Rust toolchain and the simulator target
+        run: |
+          rustup show
+          rustup target add aarch64-apple-ios-sim
+
+      - name: Build hello and web-hello for the simulator
+        run: cargo build --locked -p hello -p web-hello --target aarch64-apple-ios-sim
+
+      - name: Boot an iPhone simulator
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c "
+          import json, sys
+          devices = json.load(sys.stdin)['devices']
+          runtimes = sorted((k for k in devices if '.iOS-' in k), key=lambda k: [int(n) for n in k.rsplit('iOS-', 1)[1].split('-')])
+          phones = [d for d in devices[runtimes[-1]] if d['name'].startswith('iPhone')]
+          print(runtimes[-1], phones[0]['name'], file=sys.stderr)
+          print(phones[0]['udid'])")
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+
+      - name: Install, launch and capture each example
+        run: |
+          mkdir -p shots
+          for app in hello web-hello; do
+            scripts/ios-app --name "Probe-$app" --id "com.example.probe.$app" \
+              --bin "target/aarch64-apple-ios-sim/debug/$app" --simulator "$UDID" --wait 10 || echo "::warning::$app did not stay up"
+            sleep 8
+            xcrun simctl io "$UDID" screenshot "shots/$app.png" || true
+          done
+
+      - name: Collect crash reports and the simulator log
+        if: always()
+        run: |
+          mkdir -p shots/crash
+          cp ~/Library/Logs/DiagnosticReports/*.ips shots/crash/ 2>/dev/null || true
+          xcrun simctl spawn "$UDID" log show --last 5m --style compact --predicate 'process CONTAINS "hello"' 2>/dev/null | tail -300 > shots/simulator-log.txt || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-sim-probe
+          path: shots
