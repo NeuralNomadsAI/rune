@@ -64,6 +64,18 @@ pub trait Compositor<S: 'static>: 'static {
     /// has the same id as the last one's (hex#982).
     fn render(&mut self, f: &mut Frame<'_, S>);
 
+    /// Services work on a native app wake after queued updates, independently of surface
+    /// acquisition, presentation, or a platform redraw event. The runtime is the window's own;
+    /// any call to `Runtime::frame` is the compositor's responsibility. A renderer is supplied
+    /// if the window already has a live GPU, including while its surface is unavailable.
+    ///
+    /// Return true if the work changed the window's contents and it should also redraw when
+    /// visible. The default does no work. Never block waiting for another UI turn here.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn offscreen_wake(&mut self, _rt: &mut Runtime<S>, _gpu: Option<(&crate::render::Gpu, &mut Renderer)>) -> bool {
+        false
+    }
+
     /// Drops GPU resources owned by the compositor (textures, buffers, pipelines, bind groups,
     /// effect/light renderers) right after Rune drops its `wgpu::Device` and before recreating a
     /// replacement device.

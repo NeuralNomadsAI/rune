@@ -449,10 +449,16 @@ impl Host {
         // After the show it may follow; `focus` and `minimize` are last-wins (`AppHandle`).
         if requests.activation == Some(Activation::Minimize) { self.app.rt_mut().minimize_step(MinimizeEvent::Asked); }
         self.shell(event_loop);
+        let offscreen_changed = wake && self.win.is_some() && !event_loop.exiting()
+            && self.app.compositor_offscreen_wake(self.gpu.as_mut().map(|(gpu, renderer)| (&**gpu, renderer)));
+        if offscreen_changed {
+            self.clipboard.flush_core(self.app.rt_mut());
+            self.shell(event_loop);
+        }
         // A pop-up or file dialog a quiet update asked for may have been answered at once.
         let answered = quiet && ((!stale_before && self.app.rt().needs_commit()) || self.app.rt().has_pending_input());
         if quiet { self.clipboard.flush_core(self.app.rt_mut()); }
-        let (changed, quiet) = (changed || answered, quiet && !answered);
+        let (changed, quiet) = (changed || answered || offscreen_changed, quiet && !answered && !offscreen_changed);
         let urgent = requests.urgent || self.app.rt_mut().take_urgent_frame();
         let asked_hold = self.app.rt_mut().take_hold_frame();
         // A launcher's cached reveal draws nothing; a hidden one renders its changes hidden,
