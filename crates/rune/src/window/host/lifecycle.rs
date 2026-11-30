@@ -440,6 +440,10 @@ impl Host {
             self.drain_terminal(event_loop, wake);
             return;
         }
+        if wake && self.app.compositor_offscreen_pending() && self.app.rt().has_input_waiting() {
+            self.run_immediate_dispatch(event_loop);
+            if self.life.finished() || event_loop.exiting() || self.gpu_loss_failed() { return; }
+        }
         let _ = self.app.rt_mut().take_hold_frame();
         let shown = self.shown_win().is_some();
         let stale_before = self.app.rt().needs_commit();
@@ -489,10 +493,6 @@ impl Host {
             w.damage.reset();
             w.presented = None;
         }
-        if wake && self.app.compositor_offscreen_pending() && self.app.rt().has_input_waiting() {
-            self.run_immediate_dispatch(event_loop);
-            if self.life.finished() || event_loop.exiting() || self.gpu_loss_failed() { return; }
-        }
         if offscreen.is_some() {
             // Automation must never open a native menu or picker which may activate its owner.
             self.shell_with_native_dialogs(event_loop, false);
@@ -529,7 +529,7 @@ impl Host {
             WakeWork::CoveredFrame => {
                 self.reset_frame_hold();
                 self.covered_frame();
-                self.shell(event_loop);
+                self.shell_with_native_dialogs(event_loop, offscreen.is_none());
                 true
             }
             WakeWork::Paint => {
