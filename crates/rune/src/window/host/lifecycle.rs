@@ -504,7 +504,7 @@ impl Host {
             self.shell_with_native_dialogs(event_loop, false);
             self.app.compositor_offscreen_wake_finished();
         }
-        let offscreen_changed = offscreen.is_some_and(|result| result.redraw);
+        let offscreen_changed = offscreen.as_ref().is_some_and(|result| result.redraw);
         // A pop-up or file dialog a quiet update asked for may have been answered at once.
         let answered = quiet && ((!stale_before && self.app.rt().needs_commit()) || self.app.rt().has_pending_input());
         if quiet { self.clipboard.flush_core(self.app.rt_mut()); }
