@@ -94,7 +94,7 @@ impl Host {
         self.pointer_dispatch.effective().is_immediate() && self.run_immediate_dispatch(event_loop)
     }
 
-    pub(super) fn run_immediate_dispatch(&mut self, event_loop: &ActiveEventLoop) -> bool {
+    pub(in crate::window) fn run_immediate_dispatch(&mut self, event_loop: &ActiveEventLoop) -> bool {
         if self.poll_gpu_loss() || !self.started || self.life.finished() {
             return false;
         }

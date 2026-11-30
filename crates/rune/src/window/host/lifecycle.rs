@@ -498,6 +498,10 @@ impl Host {
             w.damage.reset();
             w.presented = None;
         }
+        if wake && self.app.compositor_offscreen_pending() && self.app.rt().has_input_waiting() {
+            self.run_immediate_dispatch(event_loop);
+            if self.life.finished() || event_loop.exiting() || self.gpu_loss_failed() { return; }
+        }
         if offscreen.is_some() {
             // Automation must never open a native menu or picker which may activate its owner.
             self.shell_with_native_dialogs(event_loop, false);

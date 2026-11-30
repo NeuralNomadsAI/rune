@@ -64,6 +64,11 @@ pub trait Compositor<S: 'static>: 'static {
     /// has the same id as the last one's (hex#982).
     fn render(&mut self, f: &mut Frame<'_, S>);
 
+    /// Whether the next native app wake needs offscreen work. Rune handles any waiting
+    /// platform input first, before the wake's synthetic updates enter the runtime.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn offscreen_work_pending(&self) -> bool { false }
+
     /// Services work on a native app wake after queued updates, independently of surface
     /// acquisition, presentation, or a platform redraw event. The runtime is the window's own;
     /// any call to `Runtime::frame` is the compositor's responsibility. A renderer is supplied
