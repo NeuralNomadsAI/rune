@@ -51,6 +51,7 @@ pub(crate) trait WindowApp {
     /// `Compositor::partial_frames`.
     fn compositor_partial_frames(&self) -> bool;
     fn render_compositor(&mut self, args: CompositorFrame<'_>) -> bool;
+    fn compositor_offscreen_pending(&self) -> bool;
     fn compositor_offscreen_wake(&mut self, gpu: Option<(&crate::render::Gpu, &mut crate::render::Renderer)>) -> Option<crate::compose::OffscreenUpdate>;
     fn compositor_offscreen_wake_finished(&mut self);
     fn release_compositor_gpu(&mut self);
@@ -489,6 +490,10 @@ impl<S: 'static> WindowApp for TypedWindowApp<S> {
 
     fn render_compositor(&mut self, args: CompositorFrame<'_>) -> bool {
         crate::frame::compositor::render(self.comp.as_deref_mut(), &mut self.rt, args)
+    }
+
+    fn compositor_offscreen_pending(&self) -> bool {
+        self.comp.as_ref().is_some_and(|c| c.offscreen_work_pending())
     }
 
     fn compositor_offscreen_wake(&mut self, gpu: Option<(&crate::render::Gpu, &mut crate::render::Renderer)>) -> Option<crate::compose::OffscreenUpdate> {
