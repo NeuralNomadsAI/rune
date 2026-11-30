@@ -632,7 +632,7 @@ impl Host {
             crate::platform::win32::apply_window_styles(&w.window, &self.windows_window);
             self.placement_watch.mark_dirty();
         }
-        if let Some(menu) = self.app.rt_mut().take_window_menu() && let Some(w) = self.shown_win() {
+        if let Some(menu) = self.app.rt_mut().take_window_menu() && native_dialogs && let Some(w) = self.shown_win() {
             let rt = self.app.rt();
             let at = (menu == crate::runtime::WindowMenu::Pointer)
                 .then(|| rt.pointer().map(|(x, y)| (x * rt.zoom(), y * rt.zoom()))).flatten();
@@ -680,7 +680,11 @@ impl Host {
             let shown = self.win.as_ref().filter(|_| self.life.shown());
             let window = shown.filter(|_| native_dialogs).map(|w| &w.window);
             if self.app.popup_open(&mut self.popup, window, paints) && let Some(w) = shown { w.request_redraw(); }
-            if self.file_dialog.open_core(self.app.rt_mut(), window.map(|w| &**w)) && let Some(w) = shown { w.request_redraw(); }
+            if native_dialogs {
+                if self.file_dialog.open_core(self.app.rt_mut(), window.map(|w| &**w)) && let Some(w) = shown { w.request_redraw(); }
+            } else {
+                self.app.rt_mut().refuse_file_dialog("offscreen input cannot open native file dialogs");
+            }
             // A callback that ran (a menu that couldn't open) may have asked to close, quit or
             // minimize.
             if self.app.rt().shell_request.is_none()
