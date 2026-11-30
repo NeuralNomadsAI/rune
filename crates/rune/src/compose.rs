@@ -68,12 +68,16 @@ pub trait Compositor<S: 'static>: 'static {
     /// any call to `Runtime::frame` is the compositor's responsibility. A renderer is supplied
     /// if the window already has a live GPU, including while its surface is unavailable.
     ///
-    /// Return true if the work changed the window's contents and it should also redraw when
-    /// visible. The default does no work. Never block waiting for another UI turn here.
+    /// Return `None` when idle. After a completed turn the host flushes native effects before
+    /// calling `offscreen_wake_finished`. Never block waiting for another UI turn here.
     #[cfg(not(target_arch = "wasm32"))]
-    fn offscreen_wake(&mut self, _rt: &mut Runtime<S>, _gpu: Option<(&crate::render::Gpu, &mut Renderer)>) -> bool {
-        false
+    fn offscreen_wake(&mut self, _rt: &mut Runtime<S>, _gpu: Option<(&crate::render::Gpu, &mut Renderer)>) -> Option<OffscreenUpdate> {
+        None
     }
+
+    /// Called after the host processes effects from a completed offscreen turn.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn offscreen_wake_finished(&mut self, _rt: &Runtime<S>) {}
 
     /// Drops GPU resources owned by the compositor (textures, buffers, pipelines, bind groups,
     /// effect/light renderers) right after Rune drops its `wgpu::Device` and before recreating a
@@ -137,6 +141,16 @@ pub trait Compositor<S: 'static>: 'static {
     fn summary(&mut self, _device: &wgpu::Device) -> Option<String> {
         None
     }
+}
+
+/// The results of one completed native offscreen turn.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct OffscreenUpdate {
+    /// Also schedule an ordinary draw if the window is visible.
+    pub redraw: bool,
+    /// The offscreen pass used the window's renderer. Its next onscreen pass must redraw the
+    /// whole surface, since atlas changes may already have been consumed by the offscreen pass.
+    pub used_window_renderer: bool,
 }
 
 /// One frame handed to a compositor.
