@@ -691,15 +691,13 @@ impl<S: 'static> Runtime<S> {
     pub(crate) fn refuse_file_dialog(&mut self, why: &str) { self.core_mut().refuse_file_dialog(why); }
 
     /// Refuses native dialogs queued by an offscreen gesture. A dialog already shown by the
-    /// normal host keeps its owner. Returns whether a dialog or system window menu was refused.
+    /// normal host keeps its owner. Returns whether a dialog, deferred link, or system window
+    /// menu was refused.
     pub fn refuse_offscreen_dialogs(&mut self) -> bool {
-        let rt = self.core_mut();
-        let menu = rt.take_window_menu().is_some();
-        if let Some((id, ..)) = rt.take_file_dialog() {
-            rt.answer_file_dialog(id, Err(crate::FileDialogError("offscreen input cannot open native file dialogs".into())));
-            return true;
-        }
-        menu
+        #[cfg(not(target_arch = "wasm32"))]
+        let _guard = crate::compose::suppress_offscreen_dialogs();
+        let (rt, mut app) = self.split_mut();
+        rt.refuse_offscreen_requests(&mut app)
     }
     #[inline(always)]
     pub(crate) fn cancel_file_dialogs(&mut self) {
