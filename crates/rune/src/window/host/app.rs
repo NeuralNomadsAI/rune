@@ -598,12 +598,13 @@ impl<S: 'static> WindowApp for TypedWindowApp<S> {
     }
 
     fn compositor_offscreen_wake(&mut self, gpu: Option<(&crate::render::Gpu, &mut crate::render::Renderer)>) -> Option<crate::compose::OffscreenUpdate> {
-        self.comp.as_mut()?.offscreen_wake(&mut self.rt, gpu)
+        let comp = self.comp.as_mut()?;
+        self.rt.with_runtime_mut(|rt| comp.offscreen_wake(rt, gpu))
     }
 
     fn compositor_offscreen_wake_finished(&mut self) {
         if let Some(c) = self.comp.as_mut() {
-            c.offscreen_wake_finished(&self.rt);
+            self.rt.with_runtime_mut(|rt| c.offscreen_wake_finished(rt));
         }
     }
 
