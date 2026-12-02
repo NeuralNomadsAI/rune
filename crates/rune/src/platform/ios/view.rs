@@ -217,13 +217,16 @@ pub(super) unsafe fn step_view(view: *mut AnyObject, event: Event) {
     // SAFETY: caller guarantees `view` is a live `RuneView` on the main thread.
     let cell = unsafe { cell_ptr(&*view) };
     if cell.is_null() {
+        eprintln!("rune-ios-trace: step_view {event:?} dropped: no cell");
         return;
     }
     // SAFETY: `cell` is owned by `RuneView` until `dealloc` on the main thread.
     let Ok(mut guard) = (unsafe { (*cell).inner.try_borrow_mut() }) else {
+        eprintln!("rune-ios-trace: step_view {event:?} dropped: busy");
         return;
     };
     let Some(inner) = guard.as_mut() else {
+        eprintln!("rune-ios-trace: step_view {event:?} dropped: no inner");
         return;
     };
     // SAFETY: `view` is a live `RuneView` on the main thread.

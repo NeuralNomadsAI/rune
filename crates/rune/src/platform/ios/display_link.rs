@@ -71,6 +71,11 @@ define_class!(
         #[unsafe(method(onDisplayLink:))]
         fn on_display_link(&self, _link: *mut AnyObject) {
             let ptr = self.ivars().slot.live_ptr();
+            static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if n < 5 || n % 120 == 0 {
+                eprintln!("rune-ios-trace: onDisplayLink #{n} view_null={}", ptr.is_null());
+            }
             if !ptr.is_null() {
                 // SAFETY: main-thread `CADisplayLink` callback while `WakeSlot` points to a live `RuneView`.
                 unsafe { step_view(ptr, Event::DisplayLinkTick) };
@@ -100,6 +105,7 @@ impl DisplayLink {
             return;
         }
         let Some(link_cls) = AnyClass::get(c"CADisplayLink") else {
+            eprintln!("rune-ios-trace: CADisplayLink class missing");
             return;
         };
         let target = DisplayLinkTarget::new(Arc::clone(slot));
@@ -107,6 +113,7 @@ impl DisplayLink {
         let link: Option<Retained<AnyObject>> = unsafe {
             msg_send![link_cls, displayLinkWithTarget: &*target, selector: sel!(onDisplayLink:)]
         };
+        eprintln!("rune-ios-trace: displayLinkWithTarget -> {}", link.is_some());
         let Some(link) = link else { return };
         // Ask ProMotion panels for 120 Hz while staying compatible with pre-iOS 15 APIs.
         // SAFETY: selector presence is checked before sending `setPreferredFrameRateRange:`.
@@ -126,6 +133,7 @@ impl DisplayLink {
             let _: () = msg_send![&*link, setPaused: true];
             if let Some(rl_cls) = AnyClass::get(c"NSRunLoop") {
                 let run_loop: *mut AnyObject = msg_send![rl_cls, mainRunLoop];
+                eprintln!("rune-ios-trace: has_range={has_range} main_run_loop_null={}", run_loop.is_null());
                 if !run_loop.is_null() {
                     let mode = NSString::from_str("kCFRunLoopCommonModes");
                     let _: () = msg_send![&*link, addToRunLoop: run_loop, forMode: &*mode];
@@ -145,7 +153,11 @@ impl DisplayLink {
             // SAFETY: `CADisplayLink.paused` is a standard main-thread property.
             unsafe {
                 let _: () = msg_send![&**link, setPaused: paused];
+                let now: bool = msg_send![&**link, isPaused];
+                eprintln!("rune-ios-trace: set_paused({paused}) -> isPaused={now}");
             }
+        } else {
+            eprintln!("rune-ios-trace: set_paused({paused}) without a link");
         }
     }
 
