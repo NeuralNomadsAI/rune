@@ -13,6 +13,8 @@ use crate::tooling::AppSpec;
 use crate::window::WindowHandle;
 use crate::{ColorScheme, Haptic, TouchPhase};
 
+use super::text::{self, TextState};
+
 #[inline]
 fn effective_dark(scheme: ColorScheme, system_dark: bool) -> bool {
     match scheme {
@@ -44,6 +46,9 @@ pub(super) trait IosApp {
     fn set_keyboard_inset(&mut self, points: f32);
     fn touch(&mut self, id: u64, phase: TouchPhase, x: f32, y: f32, time_secs: f64);
     fn frame(&mut self) -> Option<EmbedFrame>;
+    /// What the frame just drawn says about text entry.
+    fn text_state(&self) -> Option<TextState>;
+    fn text_edit(&mut self, effect: text::doc::Effect);
     fn take_haptics(&mut self) -> Vec<Haptic>;
     fn shutdown(&mut self);
 }
@@ -254,6 +259,16 @@ impl<S: 'static> IosApp for BoxedApp<S> {
             }
         }
         Some(out)
+    }
+
+    fn text_state(&self) -> Option<TextState> {
+        self.host.as_ref().map(|host| TextState::of(host.runtime().core()))
+    }
+
+    fn text_edit(&mut self, effect: text::doc::Effect) {
+        if let Some(host) = &mut self.host {
+            text::apply(host.runtime_mut().core_mut(), effect);
+        }
     }
 
     fn take_haptics(&mut self) -> Vec<Haptic> {

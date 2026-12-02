@@ -733,7 +733,7 @@ impl RuntimeCore {
     /// mobile hosts that configure a soft keyboard (`InputMode`, `single_line`, `secure`).
     /// Returns `None` when no editable field is focused, or when the focused field is read-only,
     /// disabled, authored-hidden, or exiting.
-    #[cfg(any(target_os = "android", test))]
+    #[cfg(any(target_os = "android", target_os = "ios", test))]
     pub(crate) fn focused_editable_input(&self) -> Option<(crate::InputMode, bool, bool)> {
         let input = self.focused_input()?;
         if input.access.is_none() || self.focused_input_read_only() || self.focused_input_disabled() {
@@ -749,7 +749,7 @@ impl RuntimeCore {
 
     /// Routes committed soft-keyboard text into the focused secure field as `Key::Text`,
     /// keeping `TextEdit::ime` closed to composition on passwords (matching `web_secure`).
-    #[cfg(any(target_os = "android", test))]
+    #[cfg(any(target_os = "android", target_os = "ios", test))]
     pub(crate) fn commit_secure_text(&mut self, text: String) -> bool {
         if text.is_empty()
             || !self.has_secure_focus()
