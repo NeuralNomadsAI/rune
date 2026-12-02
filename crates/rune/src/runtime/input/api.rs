@@ -720,7 +720,7 @@ impl<S: 'static> Runtime<S> {
         #[cfg(not(target_arch = "wasm32"))]
         let _guard = crate::compose::suppress_offscreen_dialogs();
         let (rt, mut app) = self.split_mut();
-        rt.refuse_offscreen_requests(&mut app)
+        rt.refuse_offscreen_requests(&mut app, true)
     }
     #[inline(always)]
     pub(crate) fn cancel_file_dialogs(&mut self) {
