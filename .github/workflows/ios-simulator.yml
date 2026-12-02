@@ -26,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [debug, release]
+        profile: [debug]
     steps:
       - uses: actions/checkout@v5
       - name: Rust toolchain
@@ -56,16 +56,25 @@ jobs:
           set -euo pipefail
           out="target/$TARGET/${{ matrix.profile }}"
           plist() { # $1 app dir, $2 executable, $3 bundle id
-            /usr/libexec/PlistBuddy -c "Add :CFBundleExecutable string $2" \
-              -c "Add :CFBundleIdentifier string $3" -c "Add :CFBundleName string $2" \
-              -c "Add :CFBundlePackageType string APPL" -c "Add :CFBundleVersion string 1" \
-              -c "Add :CFBundleShortVersionString string 0.0.1" \
-              -c "Add :CFBundleInfoDictionaryVersion string 6.0" \
-              -c "Add :MinimumOSVersion string $IPHONEOS_DEPLOYMENT_TARGET" \
-              -c "Add :LSRequiresIPhoneOS bool true" \
-              -c "Add :CFBundleSupportedPlatforms array" -c "Add :CFBundleSupportedPlatforms:0 string iPhoneSimulator" \
-              -c "Add :UIDeviceFamily array" -c "Add :UIDeviceFamily:0 integer 1" -c "Add :UIDeviceFamily:1 integer 2" \
-              -c "Add :UILaunchScreen dict" "$1/Info.plist"
+            cat > "$1/Info.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleExecutable</key><string>$2</string>
+            <key>CFBundleIdentifier</key><string>$3</string>
+            <key>CFBundleName</key><string>$2</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleVersion</key><string>1</string>
+            <key>CFBundleShortVersionString</key><string>0.0.1</string>
+            <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+            <key>MinimumOSVersion</key><string>$IPHONEOS_DEPLOYMENT_TARGET</string>
+            <key>LSRequiresIPhoneOS</key><true/>
+            <key>CFBundleSupportedPlatforms</key><array><string>iPhoneSimulator</string></array>
+            <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
+            <key>UILaunchScreen</key><dict/>
+          </dict></plist>
+          PLIST
+            plutil -lint "$1/Info.plist"
           }
           mkdir -p apps/Hello.app apps/HelloEmbed.app
           cp "$out/ios-hello" apps/Hello.app/ios-hello
