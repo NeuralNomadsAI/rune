@@ -122,15 +122,14 @@ impl RuntimeCore {
         app: &mut dyn AppDriver,
         cb: impl FnOnce(&mut Self, &mut dyn AppDriver, &mut Tx),
     ) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let _key_guard = crate::compose::suppress_offscreen_refusal_keys();
         let mut one = self.transaction(app);
-        let prev = std::mem::replace(&mut self.host.in_offscreen_refusal, true);
         if self.panic_recovery_enabled() {
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 cb(self, app, &mut one);
                 self.latch_requests(app, &mut one);
-            }));
-            self.host.in_offscreen_refusal = prev;
-            match outcome {
+            })) {
                 Ok(()) => {
                     merge(&mut self.frame.pending, one);
                     self.commit.dirty = true;
@@ -143,7 +142,6 @@ impl RuntimeCore {
         } else {
             cb(self, app, &mut one);
             self.latch_requests(app, &mut one);
-            self.host.in_offscreen_refusal = prev;
             merge(&mut self.frame.pending, one);
             self.commit.dirty = true;
         }

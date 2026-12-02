@@ -244,6 +244,11 @@ impl RuntimeCore {
     pub(crate) fn cancel_popups(&mut self, app: &mut dyn AppDriver) {
         self.host.popup_fallback = popup_fallback::PopupFallbackState::Idle;
         for _ in 0..64 {
+            if self.host.popups.front_is_offscreen() {
+                let mut remaining = 1usize;
+                if !self.refuse_offscreen_popups(app, &mut remaining) { return; }
+                continue;
+            }
             if self.resolve_popup(app, None).is_err() { return; }
         }
         eprintln!("rune: pop-up menu callbacks kept asking for menus while their window went away; dropping {}", self.host.popups.len());
