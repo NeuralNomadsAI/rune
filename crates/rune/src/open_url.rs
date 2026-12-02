@@ -266,6 +266,14 @@ impl crate::runtime::HostState {
 
 impl crate::runtime::RuntimeCore {
     pub(crate) fn open_urls(&mut self, links: Vec<Link>) {
+        if crate::compose::offscreen_dialogs_suppressed() {
+            for link in links {
+                if let Some(f) = link.opened.as_ref().and_then(Opened::take) {
+                    self.host.push_offscreen_url_refusal(f);
+                }
+            }
+            return;
+        }
         if self.host.defer_open_urls && self.host.open_urls_natively {
             self.host.push_pending_open_urls(links);
             return;
