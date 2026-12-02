@@ -140,6 +140,59 @@ impl DisplayLink {
                 }
             }
         }
+        // DIAG (ios/s1-diag only): a bare link with no frame-rate range, and a readback of both
+        // links two seconds later, to tell a range problem from a link that never runs.
+        let probe_target = DisplayLinkTarget::new(WakeSlot::new(ptr::null_mut()));
+        // SAFETY: as above.
+        let probe: Option<Retained<AnyObject>> = unsafe {
+            msg_send![link_cls, displayLinkWithTarget: &*probe_target, selector: sel!(onDisplayLink:)]
+        };
+        if let (Some(probe), Some(rl_cls)) = (probe.clone(), AnyClass::get(c"NSRunLoop")) {
+            // SAFETY: main-thread run loop registration of a fresh link.
+            unsafe {
+                let run_loop: *mut AnyObject = msg_send![rl_cls, mainRunLoop];
+                let mode = NSString::from_str("kCFRunLoopCommonModes");
+                let _: () = msg_send![&*probe, addToRunLoop: run_loop, forMode: &*mode];
+            }
+        }
+        // Leaked on purpose (diagnostic only) so the closure can carry plain addresses.
+        let main_addr = Retained::into_raw(link.clone()) as usize;
+        let probe_addr = probe.map_or(0, |p| Retained::into_raw(p) as usize);
+        std::mem::forget(probe_target);
+        crate::platform::main_queue::on_main_after(std::time::Duration::from_secs(2), move || {
+            // SAFETY: both addresses are leaked +1 references to live CADisplayLinks.
+            let main_link: &AnyObject = unsafe { &*(main_addr as *const AnyObject) };
+            let probe = (probe_addr != 0).then(|| unsafe { &*(probe_addr as *const AnyObject) });
+            let read = |l: &AnyObject, name: &str| {
+                // SAFETY: plain CADisplayLink property reads on the main queue.
+                unsafe {
+                    let ts: f64 = msg_send![l, timestamp];
+                    let target: f64 = msg_send![l, targetTimestamp];
+                    let duration: f64 = msg_send![l, duration];
+                    let paused: bool = msg_send![l, isPaused];
+                    eprintln!("rune-ios-trace: {name} after 2s: timestamp={ts} target={target} duration={duration} paused={paused}");
+                }
+            };
+            read(main_link, "main link");
+            if let Some(p) = probe {
+                read(p, "probe link");
+            }
+            // SAFETY: selector presence is checked before the struct-returning read.
+            if let Some(range) = unsafe {
+                let has: bool = msg_send![main_link, respondsToSelector: sel!(preferredFrameRateRange)];
+                has.then(|| { let r: CaFrameRateRange = msg_send![main_link, preferredFrameRateRange]; r })
+            } {
+                eprintln!("rune-ios-trace: main link range {range:?}");
+            }
+            if let Some(screen_cls) = AnyClass::get(c"UIScreen") {
+                // SAFETY: main-thread UIScreen read.
+                let fps: isize = unsafe {
+                    let screen: *mut AnyObject = msg_send![screen_cls, mainScreen];
+                    msg_send![screen, maximumFramesPerSecond]
+                };
+                eprintln!("rune-ios-trace: UIScreen.maximumFramesPerSecond={fps}");
+            }
+        });
         self.link = Some(link);
         self._target = Some(target);
     }
