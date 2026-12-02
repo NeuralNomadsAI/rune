@@ -162,6 +162,7 @@ pub struct OffscreenUpdate {
 #[cfg(not(target_arch = "wasm32"))]
 std::thread_local! {
     static OFFSCREEN_DIALOGS_SUPPRESSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static OFFSCREEN_REFUSAL_KEYS_SUPPRESSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -190,6 +191,34 @@ pub(crate) fn offscreen_dialogs_suppressed() -> bool {
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) const fn offscreen_dialogs_suppressed() -> bool {
+    false
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct OffscreenRefusalKeyGuard;
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for OffscreenRefusalKeyGuard {
+    fn drop(&mut self) {
+        OFFSCREEN_REFUSAL_KEYS_SUPPRESSED.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    }
+}
+
+/// Drops synthetic `Tx::send_key` requests latched while running an offscreen refusal callback
+/// (including any nested `Tx::element_at` or `App::on_panic` hook). Re-entrant and panic-safe.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn suppress_offscreen_refusal_keys() -> OffscreenRefusalKeyGuard {
+    OFFSCREEN_REFUSAL_KEYS_SUPPRESSED.with(|depth| depth.set(depth.get() + 1));
+    OffscreenRefusalKeyGuard
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn offscreen_refusal_keys_suppressed() -> bool {
+    OFFSCREEN_REFUSAL_KEYS_SUPPRESSED.with(|depth| depth.get() > 0)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) const fn offscreen_refusal_keys_suppressed() -> bool {
     false
 }
 
