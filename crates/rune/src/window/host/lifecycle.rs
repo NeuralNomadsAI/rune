@@ -40,6 +40,7 @@ fn offscreen_work(
     clipboard: &mut crate::clipboard::Client,
     gpu: Option<(&crate::render::Gpu, &mut crate::render::Renderer)>,
 ) -> Option<crate::compose::OffscreenUpdate> {
+    let _guard = crate::compose::suppress_offscreen_dialogs();
     let result = app.compositor_offscreen_wake(gpu)?;
     clipboard.flush_core(app.rt_mut());
     Some(result)
@@ -73,6 +74,129 @@ fn offscreen_key_effects_flush_without_requesting_a_draw() {
     let result = offscreen_work(&mut app, &mut clipboard, None).unwrap();
     assert!(!result.redraw);
     assert_eq!(memory.text().as_deref().map(String::as_str), Some("offscreen copy"));
+}
+
+#[cfg(test)]
+#[test]
+fn offscreen_popup_refusal_preserves_real_pending_and_showing_popups() {
+    use crate::{Env, PopupItem, PopupMenu, Runtime, el};
+
+    type Events = Vec<&'static str>;
+    let mut rt = Runtime::new(Events::new(), |_, _| el().key("anchor").size(40.0, 20.0), (200.0, 100.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+
+    // 1. A real anchored popup waiting for layout survives offscreen refusal while a synthetic
+    // popup queued behind it (and a chained synthetic popup from its callback) are refused.
+    rt.update(|_, tx| {
+        tx.popup_menu(PopupMenu::new().item(PopupItem::new("r", "Real")), "anchor", |ev: &mut Events, picked, _| {
+            ev.push(if picked.is_some() { "real-picked" } else { "real-cancelled" });
+        });
+    });
+    {
+        let _guard = crate::compose::suppress_offscreen_dialogs();
+        rt.update(|_, tx| {
+            tx.popup_menu(PopupMenu::new().item(PopupItem::new("s", "Synth")), (10.0, 10.0), |ev: &mut Events, picked, tx| {
+                assert!(picked.is_none());
+                ev.push("synth-1-refused");
+                tx.popup_menu(PopupMenu::new().item(PopupItem::new("c", "Chain")), (10.0, 10.0), |ev: &mut Events, picked, _| {
+                    assert!(picked.is_none());
+                    ev.push("synth-2-refused");
+                });
+            });
+        });
+    }
+    assert!(rt.refuse_offscreen_dialogs());
+    assert_eq!(rt.state, ["synth-1-refused", "synth-2-refused"]);
+    assert_eq!(rt.core().popup_menu().and_then(|m| m.find("r")).map(|i| i.title.as_str()), Some("Real"));
+
+    // 2. A real popup already showing stays open while a synthetic popup queued behind it is
+    // removed and refused so it cannot open once the real popup closes.
+    assert!(rt.core_mut().take_popup().is_some());
+    assert_eq!(rt.core().popup_json().unwrap()["open"], true);
+    {
+        let _guard = crate::compose::suppress_offscreen_dialogs();
+        rt.update(|_, tx| {
+            tx.popup_menu(PopupMenu::new().item(PopupItem::new("b", "Behind")), (20.0, 20.0), |ev: &mut Events, picked, _| {
+                assert!(picked.is_none());
+                ev.push("synth-behind-refused");
+            });
+        });
+    }
+    assert_eq!(rt.core().popup_json().unwrap()["queued"], 1);
+    assert!(rt.refuse_offscreen_dialogs());
+    assert_eq!(rt.core().popup_json().unwrap()["queued"], 0);
+    assert_eq!(rt.core().popup_json().unwrap()["open"], true);
+    assert_eq!(rt.state.last().copied(), Some("synth-behind-refused"));
+}
+
+#[cfg(test)]
+#[test]
+fn offscreen_file_dialog_refusal_catches_chained_dialogs_and_keeps_showing_owner() {
+    use crate::{Env, FileDialogOptions, Runtime, el};
+
+    type Events = Vec<&'static str>;
+    let mut rt = Runtime::new(Events::new(), |_, _| el(), (200.0, 100.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+
+    // 1. A waiting file dialog whose error callback queues a second file dialog refuses both now.
+    rt.update(|_, tx| {
+        tx.open_file(FileDialogOptions::default(), |ev: &mut Events, res, tx| {
+            assert!(res.is_err());
+            ev.push("fd-1-err");
+            tx.open_file(FileDialogOptions::default(), |ev: &mut Events, res, _| {
+                assert!(res.is_err());
+                ev.push("fd-2-err");
+            });
+        });
+    });
+    assert!(rt.refuse_offscreen_dialogs());
+    assert_eq!(rt.state, ["fd-1-err", "fd-2-err"]);
+    assert!(rt.core_mut().take_file_dialog().is_none());
+
+    // 2. An already-showing user file dialog keeps its owner.
+    rt.update(|_, tx| {
+        tx.open_file(FileDialogOptions::default(), |ev: &mut Events, _, _| {
+            ev.push("live-answered");
+        });
+    });
+    assert!(rt.core_mut().take_file_dialog().is_some());
+    assert!(!rt.refuse_offscreen_dialogs());
+    assert_eq!(rt.state, ["fd-1-err", "fd-2-err"]);
+}
+
+#[cfg(test)]
+#[test]
+fn offscreen_guard_suppresses_links_message_dialogs_and_print() {
+    use crate::{Env, FileDialogOptions, MessageDialog, MessageResult, PrintJob, PrintOutcome, Runtime, el};
+
+    type Flags = (bool, bool);
+    let mut rt = Runtime::new((false, false), |_, _| el(), (200.0, 100.0), Env::new(true, 1.0));
+    rt.core_mut().host.open_urls_natively = true;
+    rt.core_mut().host.defer_open_urls = true;
+    rt.frame(0.0);
+
+    assert!(!crate::compose::offscreen_dialogs_suppressed());
+    {
+        let _guard = crate::compose::suppress_offscreen_dialogs();
+        assert!(crate::compose::offscreen_dialogs_suppressed());
+        assert_eq!(MessageDialog::new("Title").try_show(), MessageResult::Unsupported);
+        assert_eq!(PrintJob::pdf(b"%PDF-1.4\n%%EOF\n".to_vec()).print().unwrap(), PrintOutcome::Unsupported);
+        rt.update(|_, tx| {
+            tx.open_url_then("https://example.com", |flags: &mut Flags, res, tx| {
+                flags.0 = res.is_err();
+                tx.open_file(FileDialogOptions::default(), |flags: &mut Flags, fd_res, _| {
+                    flags.1 = fd_res.is_err();
+                });
+            })
+            .unwrap();
+        });
+        // Refused immediately instead of remaining in deferred Wayland queue.
+        assert!(rt.core_mut().host.take_pending_open_urls().is_empty());
+        assert!(rt.refuse_offscreen_dialogs());
+    }
+    assert!(!crate::compose::offscreen_dialogs_suppressed());
+    assert_eq!(rt.state, (true, true));
+    assert!(rt.core_mut().take_file_dialog().is_none());
 }
 
 /// What `Host::shell` does with the pending shell, user-close, and minimize requests.
@@ -502,7 +626,7 @@ impl Host {
         if offscreen.is_some() {
             // Automation must never open a native menu or picker which may activate its owner.
             self.shell_with_native_dialogs(event_loop, false);
-            self.app.compositor_offscreen_wake_finished();
+            self.clipboard.flush_core(self.app.rt_mut());
         }
         let offscreen_changed = offscreen.as_ref().is_some_and(|result| result.redraw);
         // A pop-up or file dialog a quiet update asked for may have been answered at once.
@@ -534,8 +658,10 @@ impl Host {
             }
             WakeWork::CoveredFrame => {
                 self.reset_frame_hold();
+                let _guard = offscreen.is_some().then(crate::compose::suppress_offscreen_dialogs);
                 self.covered_frame();
                 self.shell_with_native_dialogs(event_loop, offscreen.is_none());
+                if offscreen.is_some() { self.clipboard.flush_core(self.app.rt_mut()); }
                 true
             }
             WakeWork::Paint => {
@@ -561,6 +687,9 @@ impl Host {
         };
         // Neither a poll nor a frame comes to schedule the updates' `wake_after`s.
         if !polled && !framed { self.app.rt_mut().schedule_pending_wakes(); }
+        if offscreen.is_some() {
+            self.app.compositor_offscreen_wake_finished();
+        }
     }
 
     /// A hidden, keep-running or windowless window still reads its inbox when woken: `poll` runs
@@ -608,7 +737,8 @@ impl Host {
         self.shell_with_native_dialogs(event_loop, true);
     }
 
-    fn shell_with_native_dialogs(&mut self, event_loop: &ActiveEventLoop, native_dialogs: bool) {
+    pub(super) fn shell_with_native_dialogs(&mut self, event_loop: &ActiveEventLoop, native_dialogs: bool) {
+        let _guard = (!native_dialogs).then(crate::compose::suppress_offscreen_dialogs);
         #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
         if native_dialogs {
             self.flush_deferred_open_urls(Some(event_loop));
@@ -661,7 +791,7 @@ impl Host {
             match take_shell_action(self.app.rt_mut()) {
                 ShellCloseAction::Quit(after) => self.quit_from(event_loop, after),
                 ShellCloseAction::ProgrammaticClose => self.close(event_loop),
-                ShellCloseAction::UserCloseRequest => self.close_requested(event_loop),
+                ShellCloseAction::UserCloseRequest => self.close_requested_with_native_dialogs(event_loop, native_dialogs),
                 ShellCloseAction::Minimize => self.minimize(),
                 ShellCloseAction::None => {}
             }
@@ -692,13 +822,13 @@ impl Host {
                 }
             }
             let shown = self.win.as_ref().filter(|_| self.life.shown());
-            let window = shown.filter(|_| native_dialogs).map(|w| &w.window);
-            if self.app.popup_open(&mut self.popup, window, paints) && let Some(w) = shown { w.request_redraw(); }
             if native_dialogs {
+                let window = shown.map(|w| &w.window);
+                if self.app.popup_open(&mut self.popup, window, paints) && let Some(w) = shown { w.request_redraw(); }
                 if self.file_dialog.open_core(self.app.rt_mut(), window.map(|w| &**w)) && let Some(w) = shown { w.request_redraw(); }
                 if crate::share::show_in_window(self.app.rt_mut(), window.map(|w| &**w), || super::setup_waker(&self.shared)) && let Some(w) = shown { w.request_redraw(); }
-            } else {
-                self.app.rt_mut().refuse_file_dialog("offscreen input cannot open native file dialogs");
+            } else if self.app.driver(|rt, app| rt.refuse_offscreen_requests(app)) && let Some(w) = shown {
+                w.request_redraw();
             }
             // A callback that ran (a menu that couldn't open) may have asked to close, quit or
             // minimize.

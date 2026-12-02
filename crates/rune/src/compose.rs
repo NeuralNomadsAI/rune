@@ -159,6 +159,40 @@ pub struct OffscreenUpdate {
     pub used_window_renderer: bool,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+std::thread_local! {
+    static OFFSCREEN_DIALOGS_SUPPRESSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct OffscreenDialogGuard;
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for OffscreenDialogGuard {
+    fn drop(&mut self) {
+        OFFSCREEN_DIALOGS_SUPPRESSED.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    }
+}
+
+/// Suppresses native dialogs, print sheets, and external link/path launches on the current thread
+/// while an offscreen automation turn runs. Re-entrant and panic-safe.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn suppress_offscreen_dialogs() -> OffscreenDialogGuard {
+    OFFSCREEN_DIALOGS_SUPPRESSED.with(|depth| depth.set(depth.get() + 1));
+    OffscreenDialogGuard
+}
+
+/// Whether the current thread is inside an offscreen turn that must not activate native UI.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn offscreen_dialogs_suppressed() -> bool {
+    OFFSCREEN_DIALOGS_SUPPRESSED.with(|depth| depth.get() > 0)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) const fn offscreen_dialogs_suppressed() -> bool {
+    false
+}
+
 /// One frame handed to a compositor.
 pub struct Frame<'a, S: 'static> {
     pub device: &'a wgpu::Device,
