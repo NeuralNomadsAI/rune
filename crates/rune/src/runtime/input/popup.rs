@@ -215,18 +215,21 @@ impl RuntimeCore {
 
     /// Answers every queued pop-up menu requested during an offscreen turn with `None`, while
     /// preserving any user pop-up that is already showing or waiting for layout.
-    pub(crate) fn refuse_offscreen_popups(&mut self, app: &mut dyn AppDriver) -> bool {
+    pub(crate) fn refuse_offscreen_popups(&mut self, app: &mut dyn AppDriver, remaining: &mut usize) -> bool {
         let mut refused = false;
-        for _ in 0..64 {
+        while *remaining > 0 {
             let Some(request) = self.host.popups.take_offscreen() else { return refused };
             refused = true;
+            *remaining -= 1;
             self.trace_event("popup-menu:cancel");
             self.run_offscreen_refusal_callback(app, |_, app, one| {
                 (request.on_pick)(app.states(), None, one);
             });
         }
-        eprintln!("rune: offscreen pop-up menu callbacks kept asking for menus; dropping remaining");
-        self.host.popups.drop_remaining_offscreen();
+        if self.host.popups.take_offscreen().is_some() {
+            eprintln!("rune: offscreen pop-up menu callbacks kept asking for menus; dropping remaining");
+            self.host.popups.drop_remaining_offscreen();
+        }
         refused
     }
 
