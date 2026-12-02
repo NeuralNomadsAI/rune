@@ -199,6 +199,169 @@ fn offscreen_guard_suppresses_links_message_dialogs_and_print() {
     assert!(rt.core_mut().take_file_dialog().is_none());
 }
 
+#[cfg(test)]
+#[test]
+fn offscreen_concurrent_and_busy_file_dialogs_never_escape_to_ordinary_frames() {
+    use crate::{Env, FileDialogOptions, Runtime, el};
+
+    type Events = Vec<&'static str>;
+    let mut rt = Runtime::new(Events::new(), |_, _| el(), (200.0, 100.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+
+    // 1. Two pickers requested in one offscreen transaction both refuse synchronously under guard.
+    {
+        let _guard = crate::compose::suppress_offscreen_dialogs();
+        rt.update(|_, tx| {
+            tx.open_file(FileDialogOptions::default(), |ev: &mut Events, res, _| {
+                assert!(res.is_err());
+                ev.push("first");
+            });
+            tx.open_file(FileDialogOptions::default(), |ev: &mut Events, res, _| {
+                assert!(res.is_err());
+                ev.push("second");
+            });
+        });
+        assert!(rt.refuse_offscreen_dialogs());
+    }
+    assert_eq!(rt.state, ["first", "second"]);
+
+    // 2. While a real picker is already showing, an offscreen picker still refuses synchronously
+    // instead of queueing a busy Action::FileDialog for a later ordinary frame.
+    rt.update(|_, tx| {
+        tx.open_file(FileDialogOptions::default(), |ev: &mut Events, _, _| {
+            ev.push("real-live");
+        });
+    });
+    assert!(rt.core_mut().take_file_dialog().is_some());
+    {
+        let _guard = crate::compose::suppress_offscreen_dialogs();
+        rt.update(|_, tx| {
+            tx.open_file(FileDialogOptions::default(), |ev: &mut Events, res, _| {
+                assert!(res.is_err());
+                ev.push("offscreen-while-busy");
+            });
+        });
+        assert!(rt.refuse_offscreen_dialogs());
+    }
+    assert_eq!(rt.state, ["first", "second", "offscreen-while-busy"]);
+    rt.frame(0.0);
+    assert_eq!(rt.state, ["first", "second", "offscreen-while-busy"]);
+}
+
+#[cfg(test)]
+#[test]
+fn offscreen_alternating_cycle_drops_remaining_synthetic_requests_at_bound() {
+    use crate::{Env, PopupItem, PopupMenu, Runtime, el};
+
+    fn queue_popup(tx: &mut crate::Tx) {
+        tx.popup_menu(PopupMenu::new().item(PopupItem::new("p", "P")), (10.0, 10.0), |_: &mut (), _, tx| {
+            tx.open_url_then("https://example.com", |_: &mut (), _, tx| {
+                queue_popup(tx);
+            })
+            .unwrap();
+        });
+    }
+
+    let mut rt = Runtime::new((), |_, _| el(), (200.0, 100.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    {
+        let _guard = crate::compose::suppress_offscreen_dialogs();
+        rt.update(|_, tx| queue_popup(tx));
+        assert!(rt.refuse_offscreen_dialogs());
+    }
+    assert!(rt.core().popup_menu().is_none());
+    assert!(rt.core_mut().take_popup().is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn offscreen_popup_never_supersedes_or_opens_in_window_fallback_popup() {
+    use crate::{App, AppSpec, Env, PopupItem, PopupMenu, el};
+
+    #[derive(Default)]
+    struct State {
+        opened: usize,
+        real_dismissed: bool,
+        synth_dismissed: bool,
+    }
+    let spec = AppSpec::new("Fallback", (200.0, 100.0), State::default, |_, _| el().key("a").size(40.0, 20.0));
+    let mut rt = App::new(spec)
+        .on_popup_menu(|s: &mut State, _, _| {
+            s.opened += 1;
+        })
+        .headless_runtime((200.0, 100.0), Env::new(true, 1.0));
+    rt.core_mut().host.force_popup_menu_fallback = true;
+    rt.frame(0.0);
+
+    // 1. Guarded frame never promotes a synthetic popup to Showing via fallback.
+    {
+        let _guard = crate::compose::suppress_offscreen_dialogs();
+        rt.update(|_, tx| {
+            tx.popup_menu(PopupMenu::new().item(PopupItem::new("s", "Synth")), (10.0, 10.0), |s: &mut State, picked, _| {
+                assert!(picked.is_none());
+                s.synth_dismissed = true;
+            });
+        });
+        rt.frame(0.0);
+        assert_eq!(rt.state.opened, 0, "synthetic popup must not open fallback during guarded frame");
+        assert!(rt.refuse_offscreen_dialogs());
+    }
+    assert!(rt.state.synth_dismissed);
+    assert!(rt.core().popup_menu().is_none());
+
+    // 2. An already-open real fallback popup is not superseded by an offscreen popup.
+    rt.update(|_, tx| {
+        tx.popup_menu(PopupMenu::new().item(PopupItem::new("r", "Real")), "a", |s: &mut State, _, _| {
+            s.real_dismissed = true;
+        });
+    });
+    rt.frame(0.0);
+    assert_eq!(rt.state.opened, 1);
+    {
+        let _guard = crate::compose::suppress_offscreen_dialogs();
+        rt.update(|_, tx| {
+            tx.popup_menu(PopupMenu::new().item(PopupItem::new("s2", "Synth2")), (10.0, 10.0), |_: &mut State, _, _| {});
+        });
+        rt.frame(0.0);
+        assert!(rt.refuse_offscreen_dialogs());
+    }
+    assert!(!rt.state.real_dismissed, "real open fallback popup must not be superseded");
+    assert_eq!(rt.state.opened, 1);
+}
+
+#[cfg(test)]
+#[test]
+fn offscreen_refusal_preserves_genuine_deferred_wayland_links_and_honors_panic_recovery() {
+    use crate::{App, AppSpec, Env, FileDialogOptions, el};
+
+    let spec = AppSpec::new("Panic", (200.0, 100.0), || false, |_, _| el());
+    let mut rt = App::new(spec)
+        .recover_panics(true)
+        .on_panic(|seen: &mut bool, _, _| *seen = true)
+        .headless_runtime((200.0, 100.0), Env::new(true, 1.0));
+    rt.core_mut().host.open_urls_natively = true;
+    rt.core_mut().host.defer_open_urls = true;
+    rt.frame(0.0);
+
+    // Genuine deferred Wayland link queued before the offscreen turn stays in pending_open_urls.
+    rt.update(|_, tx| {
+        tx.open_url("https://real.example").unwrap();
+    });
+    {
+        let _guard = crate::compose::suppress_offscreen_dialogs();
+        rt.update(|_, tx| {
+            tx.open_file(FileDialogOptions::default(), |_: &mut bool, _, _| {
+                panic!("offscreen callback boom");
+            });
+        });
+        assert!(rt.refuse_offscreen_dialogs());
+    }
+    assert!(rt.state, "panicking offscreen refusal callback must enter app panic recovery");
+    let kept = rt.core_mut().host.take_pending_open_urls();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].url, "https://real.example");
+}
+
 /// What `Host::shell` does with the pending shell, user-close, and minimize requests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::window) enum ShellCloseAction {
@@ -796,6 +959,9 @@ impl Host {
                 ShellCloseAction::None => {}
             }
             if self.life.finished() || event_loop.exiting() || crate::quit::cleanup::has_pending_quit() {
+                if !native_dialogs {
+                    self.app.driver(|rt, app| { rt.refuse_offscreen_requests(app); });
+                }
                 self.app.popup_cancel(&mut self.popup);
                 self.app.file_dialog_cancel(&mut self.file_dialog);
                 self.app.share_cancel();
