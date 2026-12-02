@@ -131,6 +131,11 @@ jobs:
           echo "UDID=$udid" >> "$GITHUB_ENV"
           xcrun simctl boot "$udid"
           xcrun simctl bootstatus "$udid" -b
+          # A device booted without Simulator.app has no display client, so CADisplayLink never
+          # fires and nothing is drawn; open its window before launching the apps.
+          open -a Simulator --args -CurrentDeviceUDID "$udid"
+          for _ in $(seq 1 30); do pgrep -xq Simulator && break; sleep 1; done
+          sleep 5
           xcrun simctl ui "$udid" appearance light
       - name: Launch, screenshot and check each app
         run: |
