@@ -214,6 +214,9 @@ impl Host {
         } else {
             self.reset_frame_presented();
         }
+        if crate::compose::offscreen_dialogs_suppressed() {
+            self.app.driver(|rt, app| { rt.refuse_offscreen_requests(app, false); });
+        }
         if let Some(after) = self.app.rt_mut().shell_request.take().and_then(Shell::after) {
             self.quit_from(event_loop, after);
             return;

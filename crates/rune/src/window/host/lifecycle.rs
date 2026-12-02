@@ -409,6 +409,78 @@ fn offscreen_host_refusal_keeps_unshown_real_picker_and_drops_refusal_send_key()
     assert!(rt.core_mut().take_file_dialog().is_some(), "genuine waiting picker remains ready to show");
 }
 
+#[cfg(test)]
+#[test]
+fn offscreen_nested_element_at_send_key_and_shared_callback_budget_are_bounded() {
+    use crate::{App, AppSpec, Env, FileDialogOptions, Key, KeyEvent, Mods, PopupItem, PopupMenu, el};
+
+    #[derive(Default)]
+    struct State {
+        key_fired: bool,
+        callbacks: usize,
+    }
+    let mut spec = AppSpec::new("NestedBudget", (200.0, 100.0), State::default, |_, _| el().key("box").size(80.0, 40.0));
+    spec.on_key = Some(|s: &mut State, _, _| {
+        s.key_fired = true;
+        true
+    });
+    let mut rt = App::new(spec).headless_runtime((200.0, 100.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+
+    // 1. Nested Tx::element_at -> Tx::send_key from inside a refusal callback is dropped.
+    {
+        let _guard = crate::compose::suppress_offscreen_dialogs();
+        rt.update(|_, tx| {
+            tx.open_file(FileDialogOptions::default(), |_: &mut State, _, tx| {
+                tx.element_at(10.0, 10.0, |_: &mut State, _, tx| {
+                    tx.send_key(KeyEvent { key: Key::Text("z".into()), mods: Mods::default() });
+                });
+            });
+        });
+        assert!(rt.refuse_offscreen_dialogs());
+    }
+    rt.frame(0.0);
+    assert!(!rt.state.key_fired, "nested element_at send_key during refusal must not escape");
+
+    // 2. Shared 64-callback budget caps alternating popup <-> open_url chains and leaves no leftovers.
+    fn alternating(tx: &mut crate::Tx) {
+        tx.popup_menu(PopupMenu::new().item(PopupItem::new("p", "P")), (10.0, 10.0), |s: &mut State, _, tx| {
+            s.callbacks += 1;
+            tx.open_url_then("https://example.com", |s: &mut State, _, tx| {
+                s.callbacks += 1;
+                alternating(tx);
+            })
+            .unwrap();
+        });
+    }
+    {
+        let _guard = crate::compose::suppress_offscreen_dialogs();
+        rt.update(|_, tx| alternating(tx));
+        assert!(rt.refuse_offscreen_dialogs());
+    }
+    assert_eq!(rt.state.callbacks, 64);
+    assert!(rt.core().popup_menu().is_none());
+    assert!(rt.core_mut().host.take_offscreen_url_refusals().is_empty());
+
+    // 3. Same-type URL chain past 64 drops callback 65+ cleanly without short-circuiting cleanup.
+    rt.state.callbacks = 0;
+    fn url_chain(tx: &mut crate::Tx) {
+        tx.open_url_then("https://example.com", |s: &mut State, _, tx| {
+            s.callbacks += 1;
+            url_chain(tx);
+        })
+        .unwrap();
+    }
+    {
+        let _guard = crate::compose::suppress_offscreen_dialogs();
+        rt.update(|_, tx| url_chain(tx));
+        assert!(rt.refuse_offscreen_dialogs());
+    }
+    assert_eq!(rt.state.callbacks, 64);
+    assert!(rt.core_mut().host.take_offscreen_url_refusals().is_empty());
+    assert!(!rt.core_mut().host.take_offscreen_urls_refused());
+}
+
 /// What `Host::shell` does with the pending shell, user-close, and minimize requests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::window) enum ShellCloseAction {
