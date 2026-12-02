@@ -136,6 +136,8 @@ pub(crate) struct HostState {
     pub(crate) defer_open_urls: bool,
     /// External links queued for the Wayland window host to launch once `defer_open_urls` is set.
     pending_open_urls: Vec<crate::open_url::Link>,
+    /// `Tx::open_url_then` callbacks refused during an offscreen turn, drained inside the same turn.
+    offscreen_url_refusals: Vec<crate::open_url::OpenedFn>,
     /// Pop-up menus asked for (`Tx::popup_menu`) and not yet answered, oldest first.
     pub(in crate::runtime) popups: popup_dispatch::Popups,
     /// Opt-in (`App::in_window_popup_menus`) routing pop-up and field menus to `on_popup_menu` / `on_field_menu` on macOS and Windows too.
@@ -280,6 +282,7 @@ impl HostState {
             open_urls_natively: false,
             defer_open_urls: false,
             pending_open_urls: Vec::new(),
+            offscreen_url_refusals: Vec::new(),
             popups: Default::default(),
             in_window_popup_menus: false,
             popup_fallback: Default::default(),
@@ -348,13 +351,19 @@ impl HostState {
         self.pending_open_urls.extend(links);
     }
 
-    #[cfg_attr(
-        not(any(test, all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))),
-        allow(dead_code)
-    )]
     #[inline]
     pub(crate) fn take_pending_open_urls(&mut self) -> Vec<crate::open_url::Link> {
         std::mem::take(&mut self.pending_open_urls)
+    }
+
+    #[inline]
+    pub(crate) fn push_offscreen_url_refusal(&mut self, callback: crate::open_url::OpenedFn) {
+        self.offscreen_url_refusals.push(callback);
+    }
+
+    #[inline]
+    pub(crate) fn take_offscreen_url_refusals(&mut self) -> Vec<crate::open_url::OpenedFn> {
+        std::mem::take(&mut self.offscreen_url_refusals)
     }
 
     /// Takes the schemes `AppHandle::register_url_scheme` asked to claim that this runtime

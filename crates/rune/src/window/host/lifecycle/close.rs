@@ -9,6 +9,10 @@ impl Host {
     /// `CloseResponse::Defer` keeps the window open, applies any `Tx` requests made in the hook,
     /// and schedules a redraw (or covered frame / pending wakes).
     pub(in crate::window) fn close_requested(&mut self, event_loop: &ActiveEventLoop) {
+        self.close_requested_with_native_dialogs(event_loop, true);
+    }
+
+    pub(super) fn close_requested_with_native_dialogs(&mut self, event_loop: &ActiveEventLoop, native_dialogs: bool) {
         let closes = self.closes();
         let decision = close_request_core(
             &mut *self.app,
@@ -20,7 +24,7 @@ impl Host {
         match decision {
             CloseDecision::Close => self.close(event_loop),
             CloseDecision::Defer => {
-                self.shell(event_loop);
+                self.shell_with_native_dialogs(event_loop, native_dialogs);
                 if self.life.finished() || event_loop.exiting() || self.gpu_loss_failed() {
                     return;
                 }
@@ -28,8 +32,9 @@ impl Host {
                     if !self.life.covered() && !w.minimized() {
                         w.request_redraw();
                     } else {
+                        let _guard = (!native_dialogs).then(crate::compose::suppress_offscreen_dialogs);
                         self.covered_frame();
-                        self.shell(event_loop);
+                        self.shell_with_native_dialogs(event_loop, native_dialogs);
                     }
                 } else {
                     self.app.rt_mut().schedule_pending_wakes();
