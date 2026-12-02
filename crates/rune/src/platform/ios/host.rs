@@ -7,7 +7,7 @@ use std::ffi::{c_char, c_int};
 use std::ptr;
 use std::sync::Mutex;
 
-use objc2::rc::Retained;
+use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, Bool, NSObject};
 use objc2::{ClassType, DefinedClass, MainThreadMarker, define_class, msg_send};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
@@ -50,6 +50,14 @@ define_class!(
     struct RuneAppDelegate;
 
     impl RuneAppDelegate {
+        /// `UIApplicationMain` creates the delegate with `[[RuneIosAppDelegate alloc] init]`.
+        #[unsafe(method_id(init))]
+        fn init(this: Allocated<Self>) -> Option<Retained<Self>> {
+            let this = this.set_ivars(DelegateIvars::default());
+            // SAFETY: `NSObject`'s `init` initializes the freshly allocated delegate.
+            unsafe { msg_send![super(this), init] }
+        }
+
         #[unsafe(method(window))]
         fn window(&self) -> *mut AnyObject {
             self.ivars()
