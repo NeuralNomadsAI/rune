@@ -236,7 +236,15 @@ unsafe fn run_event(view: &AnyObject, inner: &mut ViewInner, initial: Event) {
     while index < queue.len() {
         let ev = queue[index];
         index += 1;
+        // DIAG (ios/s1-diag only): trace the state machine, sampling display-link ticks.
+        static TICKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let tick = matches!(ev, Event::DisplayLinkTick)
+            .then(|| TICKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        let trace = tick.is_none_or(|n| n < 10 || n % 120 == 0);
         let effects = machine::step(&mut inner.state, ev);
+        if trace {
+            eprintln!("rune-ios-trace: event {ev:?} tick={tick:?} -> {effects:?}");
+        }
         for effect in effects {
             match effect {
                 Effect::AttachSurface { viewport, scale } => {
@@ -288,7 +296,14 @@ unsafe fn run_event(view: &AnyObject, inner: &mut ViewInner, initial: Event) {
                     schedule_wake_after(Arc::clone(&inner.slot), attempt, secs);
                 }
                 Effect::DrawFrame => {
-                    if let Some(frame) = inner.app.frame() {
+                    let frame = inner.app.frame();
+                    if trace {
+                        eprintln!(
+                            "rune-ios-trace: frame {:?}",
+                            frame.as_ref().map(|f| (f.drew, f.animating, f.wake_after_secs))
+                        );
+                    }
+                    if let Some(frame) = frame {
                         let _ = inner.app.take_haptics();
                         queue.push(Event::FrameDone {
                             animating: frame.animating,
