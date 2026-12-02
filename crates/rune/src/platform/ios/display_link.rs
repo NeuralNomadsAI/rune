@@ -155,14 +155,66 @@ impl DisplayLink {
                 let _: () = msg_send![&*probe, addToRunLoop: run_loop, forMode: &*mode];
             }
         }
+        // A third link made by the main screen rather than the class method.
+        let screen_target = DisplayLinkTarget::new(WakeSlot::new(ptr::null_mut()));
+        // SAFETY: main-thread UIScreen link creation and run loop registration.
+        let screen_link: Option<Retained<AnyObject>> = unsafe {
+            AnyClass::get(c"UIScreen").and_then(|cls| {
+                let screen: *mut AnyObject = msg_send![cls, mainScreen];
+                if screen.is_null() {
+                    return None;
+                }
+                let l: Option<Retained<AnyObject>> =
+                    msg_send![screen, displayLinkWithTarget: &*screen_target, selector: sel!(onDisplayLink:)];
+                if let (Some(l), Some(rl_cls)) = (&l, AnyClass::get(c"NSRunLoop")) {
+                    let run_loop: *mut AnyObject = msg_send![rl_cls, mainRunLoop];
+                    let mode = NSString::from_str("kCFRunLoopCommonModes");
+                    let _: () = msg_send![&**l, addToRunLoop: run_loop, forMode: &*mode];
+                }
+                l
+            })
+        };
+        eprintln!("rune-ios-trace: screen link created={}", screen_link.is_some());
         // Leaked on purpose (diagnostic only) so the closure can carry plain addresses.
         let main_addr = Retained::into_raw(link.clone()) as usize;
         let probe_addr = probe.map_or(0, |p| Retained::into_raw(p) as usize);
+        let screen_addr = screen_link.map_or(0, |p| Retained::into_raw(p) as usize);
         std::mem::forget(probe_target);
+        std::mem::forget(screen_target);
+        let tick_slot = Arc::clone(slot);
         crate::platform::main_queue::on_main_after(std::time::Duration::from_secs(2), move || {
-            // SAFETY: both addresses are leaked +1 references to live CADisplayLinks.
+            // SAFETY: the addresses are leaked +1 references to live CADisplayLinks.
             let main_link: &AnyObject = unsafe { &*(main_addr as *const AnyObject) };
             let probe = (probe_addr != 0).then(|| unsafe { &*(probe_addr as *const AnyObject) });
+            let screen = (screen_addr != 0).then(|| unsafe { &*(screen_addr as *const AnyObject) });
+            // SAFETY: main-thread UIApplication / NSRunLoop reads.
+            unsafe {
+                if let Some(app_cls) = AnyClass::get(c"UIApplication") {
+                    let app: *mut AnyObject = msg_send![app_cls, sharedApplication];
+                    if !app.is_null() {
+                        let state: isize = msg_send![app, applicationState];
+                        eprintln!("rune-ios-trace: applicationState={state} (0 active, 1 inactive, 2 background)");
+                    }
+                }
+                if let Some(rl_cls) = AnyClass::get(c"NSRunLoop") {
+                    let run_loop: *mut AnyObject = msg_send![rl_cls, mainRunLoop];
+                    let mode: *mut AnyObject = msg_send![run_loop, currentMode];
+                    let name = if mode.is_null() {
+                        "nil".to_string()
+                    } else {
+                        let c: *const std::ffi::c_char = msg_send![mode, UTF8String];
+                        std::ffi::CStr::from_ptr(c).to_string_lossy().into_owned()
+                    };
+                    eprintln!("rune-ios-trace: main run loop mode={name}");
+                }
+            }
+            if let Some(l) = screen {
+                // SAFETY: plain CADisplayLink property read on the main queue.
+                let ts: f64 = unsafe { msg_send![l, timestamp] };
+                eprintln!("rune-ios-trace: screen link after 2s: timestamp={ts}");
+            }
+            // Drive 900 frames (~15 s) by hand to tell a missing vsync from a broken draw path.
+            manual_ticks(tick_slot, 900);
             let read = |l: &AnyObject, name: &str| {
                 // SAFETY: plain CADisplayLink property reads on the main queue.
                 unsafe {
@@ -223,6 +275,22 @@ impl DisplayLink {
         }
         self._target = None;
     }
+}
+
+/// DIAG (ios/s1-diag only): feed `DisplayLinkTick` from the main queue every 16 ms.
+fn manual_ticks(slot: Arc<WakeSlot>, left: u32) {
+    if left == 0 {
+        eprintln!("rune-ios-trace: manual ticks done");
+        return;
+    }
+    crate::platform::main_queue::on_main_after(std::time::Duration::from_millis(16), move || {
+        let ptr = slot.live_ptr();
+        if !ptr.is_null() {
+            // SAFETY: main-queue callback while `WakeSlot` points to a live `RuneView`.
+            unsafe { step_view(ptr, Event::DisplayLinkTick) };
+        }
+        manual_ticks(slot, left - 1);
+    });
 }
 
 /// Registers `UIApplication` foreground/background observers forwarding into `RuneView`.
