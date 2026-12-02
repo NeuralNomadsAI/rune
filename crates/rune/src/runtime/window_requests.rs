@@ -142,6 +142,8 @@ pub(crate) struct HostState {
     offscreen_url_refusals: Vec<crate::open_url::OpenedFn>,
     /// File dialog ids refused during an offscreen turn (including concurrent or while-busy asks).
     offscreen_file_dialog_refusals: Vec<u64>,
+    /// True while running a synchronous offscreen refusal callback (blocks deferred `Tx::send_key`).
+    pub(in crate::runtime) in_offscreen_refusal: bool,
     /// Pop-up menus asked for (`Tx::popup_menu`) and not yet answered, oldest first.
     pub(in crate::runtime) popups: popup_dispatch::Popups,
     /// Opt-in (`App::in_window_popup_menus`) routing pop-up and field menus to `on_popup_menu` / `on_field_menu` on macOS and Windows too.
@@ -289,6 +291,7 @@ impl HostState {
             offscreen_urls_refused: false,
             offscreen_url_refusals: Vec::new(),
             offscreen_file_dialog_refusals: Vec::new(),
+            in_offscreen_refusal: false,
             popups: Default::default(),
             in_window_popup_menus: false,
             popup_fallback: Default::default(),
