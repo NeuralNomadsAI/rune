@@ -362,6 +362,53 @@ fn offscreen_refusal_preserves_genuine_deferred_wayland_links_and_honors_panic_r
     assert_eq!(kept[0].url, "https://real.example");
 }
 
+#[cfg(test)]
+#[test]
+fn offscreen_host_refusal_keeps_unshown_real_picker_and_drops_refusal_send_key() {
+    use crate::{App, AppSpec, Env, FileDialogOptions, Key, KeyEvent, Mods, el};
+
+    #[derive(Default)]
+    struct State {
+        key_fired: bool,
+        offscreen_refused: bool,
+        real_answered: bool,
+    }
+    let mut spec = AppSpec::new("SendKey", (200.0, 100.0), State::default, |_, _| el());
+    spec.on_key = Some(|s: &mut State, _, _| {
+        s.key_fired = true;
+        true
+    });
+    let mut rt = App::new(spec).headless_runtime((200.0, 100.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+
+    // 1. Genuine unshown picker (e.g., launcher waiting for reveal) is queued outside the guard.
+    rt.update(|_, tx| {
+        tx.open_file(FileDialogOptions::default(), |s: &mut State, _, _| {
+            s.real_answered = true;
+        });
+    });
+
+    // 2. An offscreen picker whose refusal callback calls tx.send_key refuses without disturbing
+    // the genuine waiting picker or leaking the synthetic key onto the next ordinary frame.
+    {
+        let _guard = crate::compose::suppress_offscreen_dialogs();
+        rt.update(|_, tx| {
+            tx.open_file(FileDialogOptions::default(), |s: &mut State, res, tx| {
+                assert!(res.is_err());
+                s.offscreen_refused = true;
+                tx.send_key(KeyEvent { key: Key::Text("x".into()), mods: Mods::default() });
+            });
+        });
+        let (core, mut app) = rt.split_mut();
+        assert!(core.refuse_offscreen_requests(&mut app, false));
+    }
+    assert!(rt.state.offscreen_refused);
+    assert!(!rt.state.real_answered, "host offscreen refusal must preserve genuine unshown picker");
+    rt.frame(0.0);
+    assert!(!rt.state.key_fired, "refusal callback send_key must not escape to a later ordinary frame");
+    assert!(rt.core_mut().take_file_dialog().is_some(), "genuine waiting picker remains ready to show");
+}
+
 /// What `Host::shell` does with the pending shell, user-close, and minimize requests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::window) enum ShellCloseAction {
@@ -951,6 +998,12 @@ impl Host {
             if self.app.rt().stale() { w.request_redraw(); }
         }
         for _ in 0..8 {
+            if !native_dialogs {
+                let shown = self.win.as_ref().filter(|_| self.life.shown());
+                if self.app.driver(|rt, app| rt.refuse_offscreen_requests(app, false)) && let Some(w) = shown {
+                    w.request_redraw();
+                }
+            }
             match take_shell_action(self.app.rt_mut()) {
                 ShellCloseAction::Quit(after) => self.quit_from(event_loop, after),
                 ShellCloseAction::ProgrammaticClose => self.close(event_loop),
@@ -960,7 +1013,7 @@ impl Host {
             }
             if self.life.finished() || event_loop.exiting() || crate::quit::cleanup::has_pending_quit() {
                 if !native_dialogs {
-                    self.app.driver(|rt, app| { rt.refuse_offscreen_requests(app); });
+                    self.app.driver(|rt, app| { rt.refuse_offscreen_requests(app, false); });
                 }
                 self.app.popup_cancel(&mut self.popup);
                 self.app.file_dialog_cancel(&mut self.file_dialog);
@@ -993,7 +1046,7 @@ impl Host {
                 if self.app.popup_open(&mut self.popup, window, paints) && let Some(w) = shown { w.request_redraw(); }
                 if self.file_dialog.open_core(self.app.rt_mut(), window.map(|w| &**w)) && let Some(w) = shown { w.request_redraw(); }
                 if crate::share::show_in_window(self.app.rt_mut(), window.map(|w| &**w), || super::setup_waker(&self.shared)) && let Some(w) = shown { w.request_redraw(); }
-            } else if self.app.driver(|rt, app| rt.refuse_offscreen_requests(app)) && let Some(w) = shown {
+            } else if self.app.driver(|rt, app| rt.refuse_offscreen_requests(app, false)) && let Some(w) = shown {
                 w.request_redraw();
             }
             // A callback that ran (a menu that couldn't open) may have asked to close, quit or
