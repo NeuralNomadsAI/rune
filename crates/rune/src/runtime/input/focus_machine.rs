@@ -88,6 +88,9 @@ pub(crate) struct FocusState {
     /// Per landmark (by path), the element focused last inside it, most recent first: where F6
     /// lands when it comes back to that pane.
     scopes: Vec<(String, String)>,
+    /// Counts the times focus moved: an element focused again is told apart from its last
+    /// focus.
+    generation: u64,
 }
 
 /// How many panes F6 remembers a focus for.
@@ -104,6 +107,9 @@ impl FocusState {
     pub(crate) fn owned(&self) -> Option<String> { self.path().map(str::to_owned) }
 
     pub(crate) fn is(&self, path: &str) -> bool { self.path() == Some(path) }
+
+    /// How many times focus has moved.
+    pub(crate) fn generation(&self) -> u64 { self.generation }
 
     pub(crate) fn keyboard(&self) -> bool { self.modality == Modality::Keyboard }
 
@@ -164,7 +170,9 @@ impl FocusState {
                     (Focus::On { path: old, from, .. }, None) => Focus::None { from: from.or_else(|| Some(old.clone())), blurred: Some(old), handoff: true },
                     (none @ Focus::None { .. }, None) => none,
                 };
-                if moved { Effects::one(FocusEffect::Moved) } else { Effects::none() }
+                if !moved { return Effects::none(); }
+                self.generation = self.generation.wrapping_add(1);
+                Effects::one(FocusEffect::Moved)
             }
             FocusEvent::Hover(lit) => {
                 if let Focus::On { hovered, .. } = &mut self.focus { *hovered = lit; }

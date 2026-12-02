@@ -1,5 +1,8 @@
 //! Keyboard, IME, focused-field editing and clipboard paste routing.
 use super::*;
+#[cfg(any(target_os = "ios", test))]
+use super::action::KeyboardEdit;
+use super::action::KeyboardTarget;
 
 impl RuntimeCore {
     /// Offer a logical key that already passed `held_gate` to the app, the focused
@@ -615,16 +618,83 @@ impl RuntimeCore {
 
     /// [`Runtime::key`]; `stage` routes it to the open playground's stage, for `Play::press`.
     pub(in crate::runtime) fn queue_key(&mut self, ev: KeyEvent, stage: bool) {
-        if matches!(ev.key, crate::Key::Media(_)) && !self.kbd.media_keys { return; }
+        if self.admit_key(&ev) {
+            self.frame.queue.push(Action::Key { ev, repeat: false, stage });
+        }
+    }
+
+    /// What a pressed key does before it is queued: dismisses help, ends an autoscroll, lets
+    /// Escape end a drag or a pointer lock. False when the key goes no further.
+    fn admit_key(&mut self, ev: &KeyEvent) -> bool {
+        if matches!(ev.key, crate::Key::Media(_)) && !self.kbd.media_keys { return false; }
         self.dismiss_help();
         // A key ends a middle-click autoscroll, and does nothing else.
-        if self.pointer.autoscroll_key() { self.kbd.note_key_consumed(true); return; }
+        if self.pointer.autoscroll_key() { self.kbd.note_key_consumed(true); return false; }
         // Escape cancels a held drag first, or releases an active pointer lock, and goes no further.
         if ev.key == crate::Key::Escape && (self.escape_drag() || self.release_pointer_lock()) {
             self.kbd.note_key_consumed(true);
-            return;
+            return false;
         }
-        self.frame.queue.push(Action::Key { ev, repeat: false, stage });
+        true
+    }
+
+    /// What takes a soft keyboard's text now, under one rule for opening a keyboard session and
+    /// for dispatching its edits: the focused editable field when its input mode wants a
+    /// keyboard, else, with no text field focused, the app's own editor whose `El::ime_cursor`
+    /// is in the current tree; none when nothing takes text.
+    pub(crate) fn keyboard_target(&self) -> Option<KeyboardTarget> {
+        if let Some((mode, ..)) = self.focused_editable_input() {
+            let (focus, composition) = (self.kbd.focus.generation(), self.edit.compositions_finished);
+            return self.kbd.focus.owned().filter(|_| mode != crate::InputMode::None).map(|path| KeyboardTarget::Field { path, focus, composition });
+        }
+        if self.focused_input().is_some() {
+            return None;
+        }
+        self.app_carets().next().map(|caret| KeyboardTarget::App { caret: caret.to_owned() })
+    }
+
+    /// The paths of the `El::ime_cursor` elements the app's editors draw in the current tree,
+    /// under the rule painting uses to publish the input method's area.
+    pub(in crate::runtime) fn app_carets(&self) -> impl Iterator<Item = &str> {
+        (0..self.tree.nodes.len())
+            .filter(|&i| self.tree.nodes[i].ime_cursor && self.allowed(i) && !self.subtree_exiting(i) && !self.painted_out(i))
+            .map(|i| self.tree.nodes[i].path.as_str())
+    }
+
+    /// Whether painting leaves `i` out: it sits in an anchored overlay whose anchor is missing
+    /// (never drawn at the origin), or in inline content that truncation elided.
+    fn painted_out(&self, i: usize) -> bool {
+        let index = self.tree.key_index_for(&self.tree.nodes, self.commit.commit_gen());
+        std::iter::successors(Some(i), |&k| self.tree.nodes[k].parent).any(|k| {
+            crate::runtime::commit::inline::is_elided_inline_child(&self.tree.nodes, k)
+                || self.tree.nodes[k].above.as_ref().is_some_and(|a| {
+                    crate::runtime::anchor::anchor_index_live_in(&self.tree.nodes, index, k, a, |idx| self.subtree_exiting(idx)).is_none()
+                })
+        })
+    }
+
+    /// Queues a soft keyboard's key for `target`. It is routed after this frame's earlier input
+    /// and focus requests, and dropped unless `target` still takes text then: an edit worked
+    /// out for one target must not reach another that a tap or a submit made meanwhile.
+    #[cfg(any(target_os = "ios", test))]
+    pub(crate) fn keyboard_key(&mut self, target: KeyboardTarget, ev: KeyEvent) {
+        if self.admit_key(&ev) {
+            self.frame.queue.push(Action::KeyboardEdit { target, edit: KeyboardEdit::Key(ev) });
+        }
+    }
+
+    /// Queues a soft keyboard's input-method event, as [`Self::keyboard_key`] queues a key.
+    #[cfg(any(target_os = "ios", test))]
+    pub(crate) fn keyboard_ime(&mut self, target: KeyboardTarget, ev: Ime) {
+        self.frame.queue.push(Action::KeyboardEdit { target, edit: KeyboardEdit::Ime(ev) });
+    }
+
+    /// Queues the end of a soft keyboard's session for `target`: the composition it left open
+    /// there becomes text, as UIKit's own commit of it reaches no target once the session
+    /// closed.
+    #[cfg(any(target_os = "ios", test))]
+    pub(crate) fn keyboard_closed(&mut self, target: KeyboardTarget) {
+        self.frame.queue.push(Action::KeyboardClosed(target));
     }
 
     /// Queue an auto-repeat of a held key, as the OS sends after the first press. Handlers see
@@ -733,7 +803,6 @@ impl RuntimeCore {
     /// mobile hosts that configure a soft keyboard (`InputMode`, `single_line`, `secure`).
     /// Returns `None` when no editable field is focused, or when the focused field is read-only,
     /// disabled, authored-hidden, or exiting.
-    #[cfg(any(target_os = "android", test))]
     pub(crate) fn focused_editable_input(&self) -> Option<(crate::InputMode, bool, bool)> {
         let input = self.focused_input()?;
         if input.access.is_none() || self.focused_input_read_only() || self.focused_input_disabled() {
@@ -747,15 +816,17 @@ impl RuntimeCore {
         Some((input.input_mode, input.single_line, input.edit.is_secure()))
     }
 
+    /// Whether soft-keyboard text may be typed into the focused field as a password's keys.
+    #[cfg(any(target_os = "android", target_os = "ios", test))]
+    pub(crate) fn secure_text_allowed(&self, text: &str) -> bool {
+        !text.is_empty() && self.has_secure_focus() && !self.focused_input_read_only() && !self.focused_input_disabled()
+    }
+
     /// Routes committed soft-keyboard text into the focused secure field as `Key::Text`,
     /// keeping `TextEdit::ime` closed to composition on passwords (matching `web_secure`).
     #[cfg(any(target_os = "android", test))]
     pub(crate) fn commit_secure_text(&mut self, text: String) -> bool {
-        if text.is_empty()
-            || !self.has_secure_focus()
-            || self.focused_input_read_only()
-            || self.focused_input_disabled()
-        {
+        if !self.secure_text_allowed(&text) {
             return false;
         }
         self.key(crate::KeyEvent {

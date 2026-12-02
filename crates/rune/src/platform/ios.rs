@@ -20,9 +20,12 @@ mod host;
 pub(crate) mod insets;
 #[cfg(test)]
 mod insets_tests;
+#[cfg(target_os = "ios")]
+mod keyboard;
 pub(crate) mod machine;
 #[cfg(test)]
 mod machine_tests;
+pub(crate) mod text;
 pub(crate) mod touch;
 #[cfg(test)]
 mod touch_tests;

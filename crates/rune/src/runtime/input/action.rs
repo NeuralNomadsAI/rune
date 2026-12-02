@@ -69,6 +69,14 @@ pub(in crate::runtime) enum Action {
     WheelRepost(WheelRepost),
     Gesture(Vec<String>, gesture_dispatch::Gesture),
     Ime(Ime),
+    /// A soft keyboard's edit for `target`: routed as a key or as text once this frame's
+    /// earlier input and focus requests are resolved, and dropped unless `target` is still
+    /// what takes the keyboard's text then (`RuntimeCore::keyboard_target`).
+    #[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+    KeyboardEdit { target: KeyboardTarget, edit: KeyboardEdit },
+    /// A soft keyboard's session for `target` closed: the composition it left open there ends.
+    #[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+    KeyboardClosed(KeyboardTarget),
     /// An open composition becomes text. `reset_ime` tells the platform IME to drop its copy
     /// (true when the host ended composition; false when the IME itself called `finishComposingText`).
     FinishIme { reset_ime: bool },
@@ -107,6 +115,25 @@ pub(in crate::runtime) enum Action {
 pub(in crate::runtime) enum WheelRepostTarget {
     Modal { modal: String, outer: Option<String> },
     Scrim { scrim: String, outer: Option<String> },
+}
+
+/// What takes a soft keyboard's text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum KeyboardTarget {
+    /// The focused editable field at `path`, for one focus (`focus`, the focus generation) and
+    /// until Rune itself makes its composition text (`composition`, the count of those): focus
+    /// coming back, or a press in the field mid-composition, makes a new target.
+    Field { path: String, focus: u64, composition: u64 },
+    /// The app's own editor whose `El::ime_cursor` element is at `caret`, with no text field
+    /// focused. The same element is the same editor, whenever it holds the caret.
+    App { caret: String },
+}
+
+/// What a soft keyboard sends its target: a key, or text through the input method.
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+pub(in crate::runtime) enum KeyboardEdit {
+    Key(crate::KeyEvent),
+    Ime(Ime),
 }
 
 /// An outside wheel waiting for a dismissal to commit before routing to what lies under it.
@@ -220,7 +247,7 @@ pub(in crate::runtime) fn live_only_handler(action: &Action) -> Option<&'static 
         Action::DragStart(_) => "on_drag_start",
         Action::DragEnd(..) => "on_drag_end",
         Action::EdgeDrag(..) => "on_edge_drag",
-        Action::Key { .. } => "on_key",
+        Action::Key { .. } | Action::KeyboardEdit { edit: KeyboardEdit::Key(_), .. } => "on_key",
         Action::KeyUp(_) => "on_key_up",
         Action::Wheel { .. } | Action::WheelRepost(_)
         | Action::Gesture(_, gesture_dispatch::Gesture::TouchWheel(_)) => "on_wheel",
@@ -261,7 +288,7 @@ fn handler_name(action: &Action) -> &'static str {
         Action::ScreenLayout(..) => "on_screen_layout",
         Action::Files(_) => "on_drop_files",
         Action::AppDrag(_) => "on_payload_drop",
-        Action::Ime(_) | Action::FinishIme { .. } => "a text input's edit",
+        Action::Ime(_) | Action::FinishIme { .. } | Action::KeyboardClosed(_) | Action::KeyboardEdit { edit: KeyboardEdit::Ime(_), .. } => "a text input's edit",
         Action::Paste(..) => "on_paste",
         Action::ClipboardRead(..) => "a `read_clipboard` callback",
         Action::PrimarySelectionRead(..) => "a `read_primary_selection` callback",
@@ -635,6 +662,35 @@ impl RuntimeCore {
             Action::WheelRepost(repost) => self.run_wheel_repost(app, repost, one),
             Action::Gesture(chain, gesture) => self.run_gesture(app, chain, gesture, one),
             Action::Ime(ev) => self.run_ime(app, ev, one),
+            Action::KeyboardEdit { target, edit } => {
+                if self.keyboard_target().as_ref() != Some(&target) {
+                    return false;
+                }
+                match edit {
+                    KeyboardEdit::Key(ev) => self.dispatch_action_inner(app, Action::Key { ev, repeat: false, stage: false }, one),
+                    // Sent to its own target: a composition the app still has open cannot take a
+                    // field's edit, nor a field the app's.
+                    KeyboardEdit::Ime(ev) => self.run_ime_for(app, ev, matches!(target, KeyboardTarget::App { .. }), one),
+                }
+            }
+            Action::KeyboardClosed(target) => match target {
+                // A field focused again since is another target, its composition not the
+                // session's; one focus left has already kept what it showed.
+                KeyboardTarget::Field { path, focus, composition } => {
+                    self.kbd.focus.is(&path)
+                        && self.kbd.focus.generation() == focus
+                        && self.edit.compositions_finished == composition
+                        && self.finish_field_composition_inner(app, one, false)
+                }
+                // While its editor still draws the caret, the app's composition becomes its text;
+                // once another editor has it, what the closed one composed is dropped rather than
+                // written there.
+                KeyboardTarget::App { caret } => match self.app_ime_composing(app) {
+                    false => false,
+                    true if self.app_carets().any(|path| path == caret) => self.finish_ime(app, one, false),
+                    true => self.cancel_app_composition(app, one),
+                },
+            },
             Action::FinishIme { reset_ime } => self.finish_ime(app, one, reset_ime),
             Action::Paste(mut content, target) => {
                 if target.is_some_and(|target| target != self.paste_target()) { return false; }
@@ -796,7 +852,7 @@ impl RuntimeCore {
 fn reads_text_layout(action: &Action) -> bool {
     use crate::Key;
     match action {
-        Action::Key { ev, .. } => match &ev.key {
+        Action::Key { ev, .. } | Action::KeyboardEdit { edit: KeyboardEdit::Key(ev), .. } => match &ev.key {
             Key::Text(_) | Key::Backspace | Key::Delete => ev.mods.cmd || ev.mods.ctrl || ev.mods.alt,
             Key::Modifier { .. } => false,
             _ => true,

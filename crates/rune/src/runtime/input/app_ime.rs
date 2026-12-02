@@ -83,6 +83,12 @@ impl RuntimeCore {
     /// method turning on or off is only the app's to hear.
     pub(in crate::runtime) fn run_ime(&mut self, app: &mut dyn AppDriver, ev: Ime, one: &mut Tx) -> bool {
         let app_target = self.app_ime_composing(app) || matches!(ev, Ime::Enabled | Ime::Disabled) || self.focused_input().is_none();
+        self.run_ime_for(app, ev, app_target, one)
+    }
+
+    /// [`Self::run_ime`] once its target is decided: the app's editor when `app_target`, else
+    /// the focused field.
+    pub(in crate::runtime) fn run_ime_for(&mut self, app: &mut dyn AppDriver, ev: Ime, app_target: bool, one: &mut Tx) -> bool {
         if !app_target && self.focused_input_read_only() {
             return false;
         }
@@ -120,12 +126,20 @@ impl RuntimeCore {
         self.finish_field_composition_inner(app, one, true)
     }
 
-    fn finish_field_composition_inner(&mut self, app: &mut dyn AppDriver, one: &mut Tx, reset_ime: bool) -> bool {
+    pub(in crate::runtime) fn finish_field_composition_inner(&mut self, app: &mut dyn AppDriver, one: &mut Tx, reset_ime: bool) -> bool {
         if self.focused_input_read_only() || !self.focused_input().is_some_and(|i| i.access.is_some()) || !self.composing(app) { return false; }
         let mut finished = false;
         self.with_focused(app, |e| { finished = e.finish_composition(); EditOutcome::default() }, one);
-        if finished && reset_ime { self.edit.ime_reset = true; }
+        if finished {
+            self.edit.compositions_finished = self.edit.compositions_finished.wrapping_add(1);
+            if reset_ime { self.edit.ime_reset = true; }
+        }
         finished
+    }
+
+    /// The app's open composition is dropped: its editor hears an empty preedit, no commit.
+    pub(in crate::runtime) fn cancel_app_composition(&mut self, app: &mut dyn AppDriver, one: &mut Tx) -> bool {
+        self.app_ime_composing(app) && self.app_ime_event(app, &Ime::Preedit(String::new(), None, Vec::new()), one)
     }
 
     fn app_ime_event(&mut self, app: &mut dyn AppDriver, ev: &Ime, one: &mut Tx) -> bool {
