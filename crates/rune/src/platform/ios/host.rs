@@ -51,7 +51,7 @@ define_class!(
 
     impl RuneAppDelegate {
         /// `UIApplicationMain` creates the delegate with `[[RuneIosAppDelegate alloc] init]`.
-        #[unsafe(method(init))]
+        #[unsafe(method_id(init))]
         fn init(this: Allocated<Self>) -> Option<Retained<Self>> {
             let this = this.set_ivars(DelegateIvars::default());
             // SAFETY: `NSObject`'s `init` initializes the freshly allocated delegate.
