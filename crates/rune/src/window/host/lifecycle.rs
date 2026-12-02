@@ -485,6 +485,7 @@ fn offscreen_on_panic_drops_send_key_and_cancel_popups_recovers_offscreen_teardo
     #[derive(Default)]
     struct State {
         panics: usize,
+        second_teardown_called: bool,
         key_fired: bool,
     }
     let mut spec = AppSpec::new("TeardownPanic", (200.0, 100.0), State::default, |_, _| el());
@@ -516,12 +517,16 @@ fn offscreen_on_panic_drops_send_key_and_cancel_popups_recovers_offscreen_teardo
     rt.frame(0.0);
     assert!(!rt.state.key_fired, "send_key from on_panic during offscreen refusal must be dropped");
 
-    // 2. Cancelling a genuine popup during offscreen teardown that queues a panicking offscreen
-    // popup still honors app panic recovery.
+    // 2. Cancelling a genuine popup during offscreen teardown that queues two offscreen popups
+    // (one panicking, one normal) recovers the panic and still delivers None to the second popup.
     rt.update(|_, tx| {
         tx.popup_menu(PopupMenu::new().item(PopupItem::new("g", "Genuine")), (10.0, 10.0), |_: &mut State, _, tx| {
-            tx.popup_menu(PopupMenu::new().item(PopupItem::new("o", "Offscreen")), (10.0, 10.0), |_: &mut State, _, _| {
+            tx.popup_menu(PopupMenu::new().item(PopupItem::new("o1", "Offscreen1")), (10.0, 10.0), |_: &mut State, _, _| {
                 panic!("teardown offscreen popup panic");
+            });
+            tx.popup_menu(PopupMenu::new().item(PopupItem::new("o2", "Offscreen2")), (10.0, 10.0), |s: &mut State, picked, _| {
+                assert!(picked.is_none());
+                s.second_teardown_called = true;
             });
         });
     });
@@ -531,6 +536,7 @@ fn offscreen_on_panic_drops_send_key_and_cancel_popups_recovers_offscreen_teardo
         core.cancel_popups(&mut app);
     }
     assert_eq!(rt.state.panics, 2);
+    assert!(rt.state.second_teardown_called, "second offscreen teardown popup must still receive None");
     assert!(!crate::compose::offscreen_refusal_keys_suppressed());
 }
 
