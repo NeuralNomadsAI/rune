@@ -59,3 +59,16 @@ fn drawable_size_px_rounds_and_clamps_to_at_least_one() {
     assert_eq!(drawable_size_px((0.0, 0.0), 3.0), (1, 1));
     assert_eq!(drawable_size_px((100.0, 200.0), f32::NAN), (100, 200));
 }
+
+#[test]
+fn keyboard_overlap_counts_a_docked_keyboard_from_the_views_bottom() {
+    // iPhone 15 Pro portrait: a 336 pt keyboard over an 852 pt view.
+    assert_eq!(keyboard_overlap(852.0, 516.0, 336.0), 336.0);
+    // An embedded view that ends 100 pt above the screen's bottom is covered less.
+    assert_eq!(keyboard_overlap(752.0, 516.0, 336.0), 236.0);
+    // Off screen, floating mid-screen on an iPad, or an empty frame: nothing.
+    assert_eq!(keyboard_overlap(852.0, 852.0, 336.0), 0.0);
+    assert_eq!(keyboard_overlap(1194.0, 400.0, 300.0), 0.0);
+    assert_eq!(keyboard_overlap(852.0, 0.0, 0.0), 0.0);
+    assert_eq!(keyboard_overlap(852.0, f32::NAN, 336.0), 0.0);
+}

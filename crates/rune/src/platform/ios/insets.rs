@@ -85,3 +85,14 @@ pub(crate) fn drawable_size_px(viewport_pt: (f32, f32), scale: f32) -> (u32, u32
     let h = (viewport_pt.1.max(0.0) * s).round().max(1.0) as u32;
     (w, h)
 }
+
+/// How much of a view `height` points tall a software keyboard covers, from its end frame in
+/// the view's points (`top`, `keyboard_height`). A keyboard that stops short of the view's
+/// bottom edge (floating on an iPad, or an empty frame) covers nothing.
+#[inline]
+pub(crate) fn keyboard_overlap(height: f32, top: f32, keyboard_height: f32) -> f32 {
+    if !(keyboard_height > 0.0 && top + keyboard_height >= height - 1.0) {
+        return 0.0;
+    }
+    sanitize_inset(height - top).min(height.max(0.0))
+}

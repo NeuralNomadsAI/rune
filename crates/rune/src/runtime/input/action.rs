@@ -70,6 +70,11 @@ pub(in crate::runtime) enum Action {
     WheelRepost(WheelRepost),
     Gesture(Vec<String>, gesture_dispatch::Gesture),
     Ime(Ime),
+    /// A soft keyboard's edit worked out against the field at this path: routed as a key or
+    /// as text once this frame's focus requests are resolved, and dropped unless the field
+    /// still has focus then (`RuntimeCore::field_text`).
+    #[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+    FieldText(String, FieldText),
     /// An open composition becomes text. `reset_ime` tells the platform IME to drop its copy
     /// (true when the host ended composition; false when the IME itself called `finishComposingText`).
     FinishIme { reset_ime: bool },
@@ -108,6 +113,13 @@ pub(in crate::runtime) enum Action {
 pub(in crate::runtime) enum WheelRepostTarget {
     Modal { modal: String, outer: Option<String> },
     Scrim { scrim: String, outer: Option<String> },
+}
+
+/// What a soft keyboard sends a field: a key, or text through the input method.
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+pub(in crate::runtime) enum FieldText {
+    Key(crate::KeyEvent),
+    Ime(Ime),
 }
 
 /// An outside wheel waiting for a dismissal to commit before routing to what lies under it.
@@ -221,7 +233,7 @@ pub(in crate::runtime) fn live_only_handler(action: &Action) -> Option<&'static 
         Action::DragStart(_) => "on_drag_start",
         Action::DragEnd(..) => "on_drag_end",
         Action::EdgeDrag(..) => "on_edge_drag",
-        Action::Key { .. } => "on_key",
+        Action::Key { .. } | Action::FieldText(_, FieldText::Key(_)) => "on_key",
         Action::KeyUp(_) => "on_key_up",
         Action::Wheel { .. } | Action::WheelRepost(_)
         | Action::Gesture(_, gesture_dispatch::Gesture::TouchWheel(_)) => "on_wheel",
@@ -263,7 +275,7 @@ fn handler_name(action: &Action) -> &'static str {
         Action::ScreenLayout(..) => "on_screen_layout",
         Action::Files(_) => "on_drop_files",
         Action::AppDrag(_) => "on_payload_drop",
-        Action::Ime(_) | Action::FinishIme { .. } => "a text input's edit",
+        Action::Ime(_) | Action::FinishIme { .. } | Action::FieldText(_, FieldText::Ime(_)) => "a text input's edit",
         Action::Paste(..) => "on_paste",
         Action::ClipboardRead(..) => "a `read_clipboard` callback",
         Action::PrimarySelectionRead(..) => "a `read_primary_selection` callback",
@@ -642,6 +654,15 @@ impl RuntimeCore {
             Action::WheelRepost(repost) => self.run_wheel_repost(app, repost, one),
             Action::Gesture(chain, gesture) => self.run_gesture(app, chain, gesture, one),
             Action::Ime(ev) => self.run_ime(app, ev, one),
+            Action::FieldText(field, edit) => {
+                if self.kbd.focus.path() != Some(field.as_str()) {
+                    return false;
+                }
+                match edit {
+                    FieldText::Key(ev) => self.dispatch_action_inner(app, Action::Key { ev, repeat: false, stage: false }, one),
+                    FieldText::Ime(ev) => self.run_ime(app, ev, one),
+                }
+            }
             Action::FinishIme { reset_ime } => self.finish_ime(app, one, reset_ime),
             Action::Paste(mut content, target) => {
                 if target.is_some_and(|target| target != self.paste_target()) { return false; }
@@ -803,7 +824,7 @@ impl RuntimeCore {
 fn reads_text_layout(action: &Action) -> bool {
     use crate::Key;
     match action {
-        Action::Key { ev, .. } => match &ev.key {
+        Action::Key { ev, .. } | Action::FieldText(_, FieldText::Key(ev)) => match &ev.key {
             Key::Text(_) | Key::Backspace | Key::Delete => ev.mods.cmd || ev.mods.ctrl || ev.mods.alt,
             Key::Modifier { .. } => false,
             _ => true,

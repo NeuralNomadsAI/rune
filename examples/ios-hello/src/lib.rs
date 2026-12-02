@@ -4,12 +4,21 @@
 //! See `IOS.md` and `examples/ios-hello/README.md` for building and embedding in Xcode.
 
 use rune::tok::{self, motion, type_};
-use rune::{App, AppSpec, Cx, El, col, el, text};
+use rune::{App, AppSpec, Cx, El, TextEdit, col, el, text, text_input};
 
 #[derive(Default)]
 pub struct State {
     pub on: bool,
     pub taps: u32,
+    pub note: TextEdit,
+    /// Focus the note at launch (`RUNE_IOS_HELLO_FOCUS=1`), so the keyboard shows without a tap.
+    pub focus_note: bool,
+}
+
+impl State {
+    fn launch() -> Self {
+        Self { focus_note: std::env::var_os("RUNE_IOS_HELLO_FOCUS").is_some(), ..Self::default() }
+    }
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -55,6 +64,24 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .center()
         .child(switch);
 
+    let field = text_input(&s.note, type_::BODY)
+        .key("note")
+        .label("Note")
+        .placeholder("Type a note", t.text_secondary)
+        .color(t.text)
+        .w(240.0)
+        .h(44.0)
+        .padding(12.0)
+        .radius(10.0)
+        .fill(t.card)
+        .on_edit(|s: &mut State| &mut s.note)
+        // `El::autofocus` applies to a modal's controls only; a plain field takes focus here.
+        .on_mount(|s: &mut State, tx| {
+            if s.focus_note {
+                tx.focus("note", false);
+            }
+        });
+
     col()
         .w_full()
         .h_full()
@@ -68,10 +95,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(heading)
         .child(subtitle)
         .child(switch_hit)
+        .child(field)
 }
 
 pub fn app() -> App<State> {
-    App::new(AppSpec::new("Hello iOS", (393.0, 852.0), State::default, view))
+    App::new(AppSpec::new("Hello iOS", (393.0, 852.0), State::launch, view))
 }
 
 pub fn start() {
@@ -111,5 +139,16 @@ mod tests {
         rt.set_system_dark(false);
         rt.frame(1.0 / 60.0);
         assert!(!rt.env.system_dark);
+    }
+
+    #[test]
+    fn the_note_takes_focus_at_launch_only_when_asked() {
+        for focus_note in [false, true] {
+            let state = State { focus_note, ..State::default() };
+            let mut rt = Runtime::new(state, view, (393.0, 852.0), Env::new(true, 3.0));
+            rt.frame(0.0);
+            rt.frame(1.0 / 60.0);
+            assert_eq!(rt.has_focus(), focus_note);
+        }
     }
 }
