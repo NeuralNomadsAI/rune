@@ -1,0 +1,1 @@
+- iOS apps started with `rune::run` launch instead of panicking: UIKit's `[[RuneIosAppDelegate alloc] init]` now sets the delegate's state before `application:didFinishLaunchingWithOptions:` reads it.
