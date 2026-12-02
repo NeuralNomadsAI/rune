@@ -1,0 +1,160 @@
+name: ios-simulator
+
+# Build examples/ios-hello for the iOS simulator with Xcode, launch it standalone (rune::run) and
+# embedded in a Swift UIKit host (rune::ios::view_app), and keep screenshots and logs.
+on:
+  push:
+    branches: ["ios/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+  TARGET: aarch64-apple-ios-sim
+
+jobs:
+  simulator:
+    runs-on: macos-15
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [debug, release]
+    steps:
+      - uses: actions/checkout@v5
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install
+          rustup target add "$TARGET"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ios-sim-${{ matrix.profile }}
+          cache-on-failure: true
+      - name: Xcode
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphonesimulator --show-sdk-version
+      - name: Build ios-hello (binary and static library)
+        run: |
+          set -euo pipefail
+          flag=""; [ "${{ matrix.profile }}" = release ] && flag="--release"
+          cargo build -p ios-hello --target "$TARGET" --bin ios-hello $flag
+          cargo rustc -p ios-hello --target "$TARGET" --lib --crate-type staticlib $flag \
+            -- --print native-static-libs 2>&1 | tee staticlib.log
+          grep -o 'native-static-libs: .*' staticlib.log | tail -n1 | sed 's/native-static-libs: //' > native-libs.txt
+          test -s native-libs.txt
+          cat native-libs.txt
+      - name: Bundle both apps
+        run: |
+          set -euo pipefail
+          out="target/$TARGET/${{ matrix.profile }}"
+          plist() { # $1 app dir, $2 executable, $3 bundle id
+            /usr/libexec/PlistBuddy -c "Add :CFBundleExecutable string $2" \
+              -c "Add :CFBundleIdentifier string $3" -c "Add :CFBundleName string $2" \
+              -c "Add :CFBundlePackageType string APPL" -c "Add :CFBundleVersion string 1" \
+              -c "Add :CFBundleShortVersionString string 0.0.1" \
+              -c "Add :CFBundleInfoDictionaryVersion string 6.0" \
+              -c "Add :MinimumOSVersion string $IPHONEOS_DEPLOYMENT_TARGET" \
+              -c "Add :LSRequiresIPhoneOS bool true" \
+              -c "Add :CFBundleSupportedPlatforms array" -c "Add :CFBundleSupportedPlatforms:0 string iPhoneSimulator" \
+              -c "Add :UIDeviceFamily array" -c "Add :UIDeviceFamily:0 integer 1" -c "Add :UIDeviceFamily:1 integer 2" \
+              -c "Add :UILaunchScreen dict" "$1/Info.plist"
+          }
+          mkdir -p apps/Hello.app apps/HelloEmbed.app
+          cp "$out/ios-hello" apps/Hello.app/ios-hello
+          plist apps/Hello.app ios-hello dev.rune.ios-hello
+
+          cat > host.swift <<'EOF'
+          import UIKit
+
+          @main
+          final class AppDelegate: UIResponder, UIApplicationDelegate {
+              var window: UIWindow?
+
+              func application(_ application: UIApplication,
+                               didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+                  let window = UIWindow(frame: UIScreen.main.bounds)
+                  let controller = UIViewController()
+                  let raw = ios_hello_create_view()!
+                  controller.view = Unmanaged<UIView>.fromOpaque(raw).takeRetainedValue()
+                  window.rootViewController = controller
+                  window.makeKeyAndVisible()
+                  self.window = window
+                  return true
+              }
+          }
+          EOF
+          # shellcheck disable=SC2046
+          xcrun --sdk iphonesimulator swiftc -parse-as-library \
+            -target "arm64-apple-ios${IPHONEOS_DEPLOYMENT_TARGET}-simulator" \
+            -import-objc-header examples/ios-hello/include/RuneView.h \
+            host.swift "$out/libios_hello.a" $(cat native-libs.txt) \
+            -o apps/HelloEmbed.app/HelloEmbed
+          plist apps/HelloEmbed.app HelloEmbed dev.rune.ios-hello-embed
+          codesign --force --sign - apps/Hello.app
+          codesign --force --sign - apps/HelloEmbed.app
+          ls -la apps/*.app
+      - name: Boot a simulator
+        run: |
+          set -euo pipefail
+          udid=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devs = json.load(sys.stdin)["devices"]
+          ios = sorted((k for k in devs if "iOS" in k), key=lambda k: [int(p) for p in k.rsplit("iOS-", 1)[1].split("-")])
+          phones = [d for d in devs[ios[-1]] if d["name"].startswith("iPhone")]
+          pro = [d for d in phones if "Pro" in d["name"]]
+          d = (pro or phones)[0]
+          print(d["udid"]); print(ios[-1], d["name"], file=sys.stderr)')
+          echo "UDID=$udid" >> "$GITHUB_ENV"
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl ui "$udid" appearance light
+      - name: Launch, screenshot and check each app
+        run: |
+          set -uo pipefail
+          mkdir -p shots
+          status=0
+          run_app() { # $1 app, $2 bundle id, $3 name, $4 process name
+            xcrun simctl install "$UDID" "apps/$1"
+            xcrun simctl spawn "$UDID" log stream --level debug --style compact \
+              --predicate "process == \"$4\"" > "shots/$3-oslog.txt" 2>&1 &
+            local logger=$!
+            launch=$(SIMCTL_CHILD_RUST_BACKTRACE=1 xcrun simctl launch \
+              --stdout="$PWD/shots/$3-stdout.txt" --stderr="$PWD/shots/$3-stderr.txt" "$UDID" "$2")
+            echo "$launch"
+            pid=${launch##*: }
+            sleep 8
+            xcrun simctl io "$UDID" screenshot "shots/$3-light.png"
+            xcrun simctl ui "$UDID" appearance dark
+            sleep 3
+            xcrun simctl io "$UDID" screenshot "shots/$3-dark.png"
+            xcrun simctl ui "$UDID" appearance light
+            sleep 2
+            if ps -p "$pid" > /dev/null; then
+              echo "$3: alive after launch and an appearance round trip (pid $pid)"
+            else
+              echo "::error::$3 exited"; status=1
+            fi
+            xcrun simctl terminate "$UDID" "$2" || true
+            kill "$logger" || true
+            echo "--- $3 stderr"; cat "shots/$3-stderr.txt" || true
+          }
+          run_app Hello.app dev.rune.ios-hello hello ios-hello
+          run_app HelloEmbed.app dev.rune.ios-hello-embed embed HelloEmbed
+          cp ~/Library/Logs/DiagnosticReports/*.ips shots/ 2>/dev/null || true
+          ls shots
+          exit $status
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-simulator-${{ matrix.profile }}
+          path: |
+            shots/
+            native-libs.txt
