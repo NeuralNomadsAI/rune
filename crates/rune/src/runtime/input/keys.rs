@@ -735,7 +735,7 @@ impl RuntimeCore {
     /// mobile hosts that configure a soft keyboard (`InputMode`, `single_line`, `secure`).
     /// Returns `None` when no editable field is focused, or when the focused field is read-only,
     /// disabled, authored-hidden, or exiting.
-    #[cfg(any(target_os = "android", test))]
+    #[cfg(any(target_os = "android", target_os = "ios", test))]
     pub(crate) fn focused_editable_input(&self) -> Option<(crate::InputMode, bool, bool)> {
         let input = self.focused_input()?;
         if input.access.is_none() || self.focused_input_read_only() || self.focused_input_disabled() {
@@ -749,15 +749,38 @@ impl RuntimeCore {
         Some((input.input_mode, input.single_line, input.edit.is_secure()))
     }
 
+    /// The focused element's path: the field a soft keyboard's edits are worked out against.
+    #[cfg(any(target_os = "ios", test))]
+    pub(crate) fn focused_field(&self) -> Option<String> {
+        self.kbd.focus.owned()
+    }
+
+    /// Queues a soft keyboard's key for `field`. Like [`Self::field_ime`], it is routed after
+    /// this frame's earlier input and focus requests, and dropped unless `field` still has focus
+    /// then: a tap or a submit that moved focus must not let an edit worked out for one field
+    /// reach another.
+    #[cfg(any(target_os = "ios", test))]
+    pub(crate) fn field_key(&mut self, field: String, ev: KeyEvent) {
+        self.frame.queue.push(Action::FieldText(field, FieldText::Key(ev)));
+    }
+
+    /// Queues a soft keyboard's input-method event for `field`; see [`Self::field_key`].
+    #[cfg(any(target_os = "ios", test))]
+    pub(crate) fn field_ime(&mut self, field: String, ev: Ime) {
+        self.frame.queue.push(Action::FieldText(field, FieldText::Ime(ev)));
+    }
+
+    /// Whether soft-keyboard text may be typed into the focused field as a password's keys.
+    #[cfg(any(target_os = "android", target_os = "ios", test))]
+    pub(crate) fn secure_text_allowed(&self, text: &str) -> bool {
+        !text.is_empty() && self.has_secure_focus() && !self.focused_input_read_only() && !self.focused_input_disabled()
+    }
+
     /// Routes committed soft-keyboard text into the focused secure field as `Key::Text`,
     /// keeping `TextEdit::ime` closed to composition on passwords (matching `web_secure`).
     #[cfg(any(target_os = "android", test))]
     pub(crate) fn commit_secure_text(&mut self, text: String) -> bool {
-        if text.is_empty()
-            || !self.has_secure_focus()
-            || self.focused_input_read_only()
-            || self.focused_input_disabled()
-        {
+        if !self.secure_text_allowed(&text) {
             return false;
         }
         self.key(crate::KeyEvent {
