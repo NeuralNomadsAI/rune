@@ -6,6 +6,12 @@ on:
   push:
     branches: ["ios/**"]
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "macos-15 (arm64 simulator) or macos-15-intel (x86_64 simulator) when arm64 hosts are short"
+        default: macos-15
+        type: choice
+        options: [macos-15, macos-15-intel]
 
 permissions:
   contents: read
@@ -17,11 +23,12 @@ concurrency:
 env:
   CARGO_INCREMENTAL: "0"
   IPHONEOS_DEPLOYMENT_TARGET: "16.0"
-  TARGET: aarch64-apple-ios-sim
+  TARGET: ${{ inputs.runner == 'macos-15-intel' && 'x86_64-apple-ios' || 'aarch64-apple-ios-sim' }}
+  SWIFT_ARCH: ${{ inputs.runner == 'macos-15-intel' && 'x86_64' || 'arm64' }}
 
 jobs:
   simulator:
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -102,7 +109,7 @@ jobs:
           EOF
           # shellcheck disable=SC2046
           xcrun --sdk iphonesimulator swiftc -parse-as-library \
-            -target "arm64-apple-ios${IPHONEOS_DEPLOYMENT_TARGET}-simulator" \
+            -target "${SWIFT_ARCH}-apple-ios${IPHONEOS_DEPLOYMENT_TARGET}-simulator" \
             -import-objc-header examples/ios-hello/include/RuneView.h \
             host.swift "$out/libios_hello.a" $(cat native-libs.txt) \
             -o apps/HelloEmbed.app/HelloEmbed
