@@ -103,6 +103,48 @@ fn markdown_reads_as_a_document() {
 }
 
 #[test]
+fn markdown_headings_expose_all_six_a11y_levels() {
+    const HEADINGS_DOC: &str = "# One\n\n## Two\n\n### Three\n\n#### Four\n\n##### Five\n\n###### Six\n";
+    let parsed = rune_kit::markdown::parse(HEADINGS_DOC);
+    let levels: Vec<u8> = parsed
+        .iter()
+        .map(|b| match b {
+            rune_kit::markdown::Block::Heading(level, _) => *level,
+            other => panic!("expected heading block, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(levels, [1, 2, 3, 4, 5, 6]);
+
+    fn view(_: &App, _: &mut Cx<App>) -> El {
+        col().w(600.0).child(Markdown::new(HEADINGS_DOC).build(&kit()).key("doc"))
+    }
+    let rt = mount(App::default(), view);
+    let tree = rt.accessibility_json();
+    let headings = with_role(&tree, "heading");
+    assert_eq!(
+        headings.iter().map(|h| (h["name"].as_str().unwrap(), h["level"].as_u64().unwrap())).collect::<Vec<_>>(),
+        [("One", 1), ("Two", 2), ("Three", 3), ("Four", 4), ("Five", 5), ("Six", 6)],
+    );
+
+    let mirror: Vec<serde_json::Value> = serde_json::from_str(&rt.a11y_json()).expect("valid a11y_json");
+    let mirror_headings: Vec<(&str, u64)> = mirror
+        .iter()
+        .filter(|v| v["k"] == "heading")
+        .map(|v| (v["t"].as_str().unwrap(), v["l"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(
+        mirror_headings,
+        [("One", 1), ("Two", 2), ("Three", 3), ("Four", 4), ("Five", 5), ("Six", 6)],
+    );
+
+    let k = kit();
+    for key in ["b3", "b4", "b5"] {
+        let info = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
+        assert_eq!(info.text_color, Some(k.c.text_muted), "{key} keeps level 4+ muted heading colour");
+    }
+}
+
+#[test]
 fn markdown_ordered_lists_expose_markers_list_style_nesting_and_web_ol_tags() {
     const LISTS_DOC: &str = "1. First
 2. Second
