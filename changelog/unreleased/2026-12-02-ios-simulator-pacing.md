@@ -1,0 +1,1 @@
+- A `RuneView` on an iOS simulator without a rendering display draws instead of staying blank: when its `CADisplayLink` has not fired 250 ms after starting, frames are paced from the main queue at 60 Hz until the link fires or the view stops drawing. Device builds keep pacing on `CADisplayLink` only.
