@@ -211,9 +211,18 @@ fn schedule_wake_after(slot: Arc<WakeSlot>, attempt: Attempt, secs: f64) {
 }
 
 pub(super) unsafe fn step_view(view: *mut AnyObject, event: Event) {
-    if view.is_null() {
+    // A frame can drop the view's last owner (an app removing it in a callback). Holding it
+    // here defers `dealloc` until the cell is no longer borrowed, so `Destroy` still runs.
+    // SAFETY: caller guarantees `view` is null or a live `RuneView` on the main thread.
+    let Some(_alive) = (unsafe { Retained::retain(view) }) else {
         return;
-    }
+    };
+    // SAFETY: `view` is live and held for the whole event.
+    unsafe { step_held(view, event) };
+}
+
+/// [`step_view`] for a view its caller keeps alive (`dealloc` itself).
+unsafe fn step_held(view: *mut AnyObject, event: Event) {
     // SAFETY: caller guarantees `view` is a live `RuneView` on the main thread.
     let cell = unsafe { cell_ptr(&*view) };
     if cell.is_null() {
@@ -473,7 +482,7 @@ extern "C" fn dealloc_view(this: *mut AnyObject, _cmd: Sel) {
     }
     // SAFETY: `dealloc` runs once on the main thread before superclass teardown.
     unsafe {
-        step_view(this, Event::Destroy);
+        step_held(this, Event::Destroy);
         let cell = cell_ptr(&*this);
         if !cell.is_null() {
             set_cell_ptr(&mut *this, ptr::null_mut());
