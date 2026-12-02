@@ -123,6 +123,8 @@ use commit::text_layout::*;
 
 #[cfg(test)]
 pub(crate) use input::action;
+#[cfg_attr(not(any(target_os = "ios", test)), allow(unused_imports))]
+pub(crate) use input::action::KeyboardTarget;
 pub(crate) use input::field_menu;
 pub use input::help_look::HelpLook;
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(unused_imports))]

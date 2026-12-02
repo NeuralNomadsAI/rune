@@ -11,11 +11,11 @@ use std::time::Duration;
 use objc2::encode::{Encode, Encoding};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, ClassBuilder, Sel};
-use objc2::{MainThreadMarker, msg_send, sel};
+use objc2::{MainThreadMarker, MainThreadOnly, msg_send, sel};
 use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
 
 use crate::app::App;
-use crate::machine::Attempt;
+use crate::machine::{Attempt, Effects};
 use crate::platform::main_queue;
 use crate::runtime::Waker;
 use crate::tooling::AppSpec;
@@ -25,7 +25,11 @@ use super::display_link::{
 };
 use super::driver::{BoxedApp, IosApp};
 use super::insets;
+use super::keyboard::register_keyboard_observers;
 use super::machine::{self, Effect, Event, State};
+use super::text::input::RuneTextInput;
+use super::text::session::Target;
+use super::text::{TextState, doc};
 use super::touch;
 
 #[link(name = "UIKit", kind = "framework")]
@@ -57,6 +61,10 @@ struct ViewInner {
     waker: Waker,
     display_link: DisplayLink,
     observers: Vec<Retained<AnyObject>>,
+    /// The hidden responder the keyboard types into.
+    text_input: Retained<RuneTextInput>,
+    /// What the last frame said about text entry, for the responder once the view is free.
+    text_state: Option<TextState>,
 }
 
 struct ViewCell {
@@ -228,6 +236,67 @@ pub(super) unsafe fn step_view(view: *mut AnyObject, event: Event) {
     };
     // SAFETY: `view` is a live `RuneView` on the main thread.
     unsafe { run_event(&*view, inner, event) };
+    // Taking or giving up the keyboard can post its notifications at once, which step this
+    // view again: the responders hear of the frame once the view is free.
+    let sync = inner.text_state.take().map(|state| {
+        let current = inner.text_input.target();
+        let closed = current.as_ref().filter(|&current| state.target.as_ref() != Some(current)).cloned();
+        if let Some(target) = &closed {
+            inner.app.text_retired(target.clone());
+        }
+        // Each session gets a responder of its own, so UIKit's calls without a range or
+        // position (`insertText:`, `deleteBackward`, `unmarkText`) for the old target, late
+        // or made while the keyboard moves, cannot reach the new one.
+        let retired = (state.target.is_some() && current != state.target && !inner.text_input.fresh()).then(|| {
+            let next = RuneTextInput::new(inner.text_input.mtm(), Arc::clone(&inner.slot));
+            std::mem::replace(&mut inner.text_input, next)
+        });
+        (inner.text_input.clone(), retired, closed.is_some(), state)
+    });
+    drop(guard);
+    if let Some((input, retired, closed, state)) = sync {
+        if let Some(old) = &retired {
+            old.retire();
+            // SAFETY: `view` is a live `RuneView` on the main thread.
+            unsafe { let _: () = msg_send![&*view, addSubview: &*input]; }
+        }
+        input.sync(state);
+        if let Some(old) = retired {
+            old.remove();
+        }
+        if closed {
+            // The composition the closed session held ends on the next frame.
+            // SAFETY: as above.
+            unsafe { step_view(view, Event::Wake) };
+        }
+    }
+}
+
+/// Sends the runtime what an edit of the keyboard's copy of the focused field asks, and wakes
+/// the view to draw it.
+pub(super) unsafe fn text_edits(view: *mut AnyObject, target: Target, effects: Effects<doc::Effect>) {
+    if view.is_null() {
+        return;
+    }
+    // SAFETY: caller guarantees `view` is null or a live `RuneView` on the main thread.
+    let cell = unsafe { cell_ptr(&*view) };
+    if cell.is_null() {
+        return;
+    }
+    {
+        // SAFETY: `cell` is owned by `RuneView` until `dealloc` on the main thread.
+        let Ok(mut guard) = (unsafe { (*cell).inner.try_borrow_mut() }) else {
+            return;
+        };
+        let Some(inner) = guard.as_mut() else {
+            return;
+        };
+        for effect in effects {
+            inner.app.text_edit(&target, effect);
+        }
+    }
+    // SAFETY: as above.
+    unsafe { step_view(view, Event::Wake) };
 }
 
 unsafe fn run_event(view: &AnyObject, inner: &mut ViewInner, initial: Event) {
@@ -290,6 +359,7 @@ unsafe fn run_event(view: &AnyObject, inner: &mut ViewInner, initial: Event) {
                 Effect::DrawFrame => {
                     if let Some(frame) = inner.app.frame() {
                         let _ = inner.app.take_haptics();
+                        inner.text_state = inner.app.text_state();
                         queue.push(Event::FrameDone {
                             animating: frame.animating,
                             wake_after_secs: frame.wake_after_secs,
@@ -305,6 +375,7 @@ unsafe fn run_event(view: &AnyObject, inner: &mut ViewInner, initial: Event) {
                     inner.slot.clear();
                     // SAFETY: main-thread teardown of QuartzCore link and notification observers.
                     unsafe {
+                        let _: bool = msg_send![&*inner.text_input, resignFirstResponder];
                         inner.display_link.invalidate();
                         remove_lifecycle_observers(&mut inner.observers);
                     }
@@ -511,7 +582,11 @@ pub(super) fn create_rune_view(mut app: Box<dyn IosApp>, frame: CGRect) -> Retai
     });
     app.connect_waker(waker.clone());
     // SAFETY: main-thread UIKit setup on the freshly created `RuneView`.
-    let observers = unsafe { register_lifecycle_observers(Arc::clone(&slot)) };
+    let mut observers = unsafe { register_lifecycle_observers(Arc::clone(&slot)) };
+    // SAFETY: as above.
+    observers.extend(unsafe { register_keyboard_observers(Arc::clone(&slot)) });
+    let mtm = MainThreadMarker::new().expect("rune: a RuneView is made on the main thread");
+    let text_input = RuneTextInput::new(mtm, Arc::clone(&slot));
     let cell = Box::into_raw(Box::new(ViewCell {
         inner: RefCell::new(Some(ViewInner {
             state: State::default(),
@@ -520,6 +595,8 @@ pub(super) fn create_rune_view(mut app: Box<dyn IosApp>, frame: CGRect) -> Retai
             waker,
             display_link: DisplayLink::default(),
             observers,
+            text_input: text_input.clone(),
+            text_state: None,
         })),
     }));
     // SAFETY: `view_ptr` is the exclusively-owned, freshly initialized `RuneView`.
@@ -527,6 +604,7 @@ pub(super) fn create_rune_view(mut app: Box<dyn IosApp>, frame: CGRect) -> Retai
         set_cell_ptr(&mut *view_ptr, cell);
         let _: () = msg_send![&*view, setMultipleTouchEnabled: true];
         let _: () = msg_send![&*view, setOpaque: true];
+        let _: () = msg_send![&*view, addSubview: &*text_input];
     }
     view
 }

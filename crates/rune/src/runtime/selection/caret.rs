@@ -62,6 +62,9 @@ pub(crate) struct TextInputState {
     pub(in crate::runtime) caret_follow_check: Option<CaretFollowCheck>,
     /// The composition `App::on_ime` currently has open.
     app_ime_comp: app_ime::AppComposition,
+    /// Counts the field compositions Rune itself made text (a press in the field, focus
+    /// leaving it): a soft keyboard's session that still holds one is over.
+    pub(in crate::runtime) compositions_finished: u64,
     /// The `El::ime_cursor` that has the input method asks for Option as Alt (`El::ime_option_as_alt` / `El::ime_option_as_alt_mode`).
     pub(crate) ime_option_as_alt: crate::OptionAsAlt,
     /// Content purpose hint advertised by the active `El::ime_cursor` (`El::ime_purpose`).
@@ -128,6 +131,7 @@ impl TextInputState {
             caret_follow: false,
             caret_follow_check: None,
             app_ime_comp: Default::default(),
+            compositions_finished: 0,
             ime_option_as_alt: crate::OptionAsAlt::None,
             ime_purpose: crate::ImePurpose::Normal,
             ime_reset: false,

@@ -11,6 +11,13 @@ Rune runs natively on iOS with a UIKit shell (`crates/rune/src/platform/ios/`) t
   - Forwards `safeAreaInsetsDidChange` (`UIEdgeInsets` `top, left, bottom, right` mapped to Rune's `[top, right, bottom, left]`) into `Cx::safe_area()`.
   - Follows `traitCollectionDidChange:` (`UIUserInterfaceStyle`) into `Cx::system_dark()`.
   - Observes `UIApplicationDidEnterBackgroundNotification`, `UIApplicationWillEnterForegroundNotification`, and `UIApplicationDidBecomeActiveNotification` so Metal never acquires drawables in the background.
+  - Observes `UIKeyboardWillChangeFrameNotification` / `UIKeyboardWillHideNotification` and turns the keyboard's overlap of the view's bottom edge into `Cx::keyboard_inset()`.
+- **Text input (`crates/rune/src/platform/ios/text/`)**:
+  - `RuneTextInput`, a hidden `UITextInput` subview of `RuneView`, becomes first responder while a focused field takes text and resigns when focus leaves it.
+  - `doc` keeps the keyboard's copy of the field (the runtime's `ime_text` window plus marked text, in UTF-16 at the UIKit edge) so UIKit sees each edit at once; after each frame it is reconciled with the runtime and the keyboard is told when its text or caret moved under it.
+  - Edits reach the runtime as keys (`Key::Text`, `Backspace`, `Enter`) and `Ime::Preedit` / `Commit` / `Select`; passwords show the keyboard nothing.
+  - `traits` maps `InputMode`, `single_line`, and `secure` to `UIKeyboardType`, `UIReturnKeyType`, autocorrection and capitalization, and reloads an attached keyboard when they change (after any composition ends).
+  - Geometry answers (`caretRectForPosition:`, `firstRectForRange:`) use the field's caret rect.
 - **State machine (`crates/rune/src/platform/ios/machine.rs`)**:
   - Pure `rune::machine` state machine covering surface attachment, zero-size layout guards, rotation/resize, foreground/background trips, idle `CADisplayLink` pausing (0% CPU at rest), `Attempt`-checked timed wakes over `main_queue::on_main_after`, safe-area/keyboard insets, appearance changes, and touch cancellation.
   - Compiles and runs unit tests on every host target (Windows, Linux, macOS).
@@ -30,7 +37,9 @@ Rune runs natively on iOS with a UIKit shell (`crates/rune/src/platform/ios/`) t
 
 ## Follow-up slices
 
-- `UITextInput` / soft keyboard integration on Rune's `Ime` seam.
+- `UIPasteboard` clipboard integration.
+- Per-character text geometry, selection gestures, and the edit menu.
+- Hardware keyboard keys and shortcuts.
 - VoiceOver accessibility bridge from Rune's AccessKit tree (#110).
-- `UIPasteboard` clipboard integration and `UIFeedbackGenerator` haptics dispatch.
+- `UIFeedbackGenerator` haptics dispatch.
 - Display-link target timestamp pacing in `LayerHost::frame`.
