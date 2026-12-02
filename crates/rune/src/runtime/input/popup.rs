@@ -70,6 +70,14 @@ impl Popups {
         }
     }
 
+    /// Whether the front queued request originated from an offscreen turn.
+    pub(crate) fn front_is_offscreen(&self) -> bool {
+        match self {
+            Popups::Queued(queue) => queue.front().is_some_and(|e| e.offscreen),
+            Popups::Showing { .. } => false,
+        }
+    }
+
     /// Removes the first queued (not currently showing) request originating from an offscreen turn.
     fn take_offscreen(&mut self) -> Option<Request> {
         let queue = match self {
@@ -79,7 +87,7 @@ impl Popups {
         queue.remove(pos).map(|e| e.request)
     }
 
-    fn drop_remaining_offscreen(&mut self) {
+    pub(crate) fn drop_remaining_offscreen(&mut self) {
         match self {
             Popups::Queued(queue) | Popups::Showing { next: queue, .. } => queue.retain(|e| !e.offscreen),
         }
@@ -165,7 +173,7 @@ impl RuntimeCore {
     /// open (its anchor element is gone, or its ids repeat): answer it with `None`. Nothing while
     /// a menu is open, so menus show one at a time.
     pub(crate) fn take_popup(&mut self) -> Option<Option<Show>> {
-        if self.host.popups.is_open() { return None; }
+        if self.host.popups.is_open() || self.host.popups.front_is_offscreen() { return None; }
         let rect = match &self.host.popups.front()?.anchor {
             PopupAnchor::Key(key) => self.anchor_rect(key).ok_or_else(|| format!("no element keyed {key:?} to anchor to")),
             &PopupAnchor::Point(x, y) => Ok([x, y, 0.0, 0.0]),
@@ -213,11 +221,9 @@ impl RuntimeCore {
             let Some(request) = self.host.popups.take_offscreen() else { return refused };
             refused = true;
             self.trace_event("popup-menu:cancel");
-            let mut one = self.transaction(app);
-            (request.on_pick)(app.states(), None, &mut one);
-            self.commit.dirty = true;
-            self.latch_requests(app, &mut one);
-            merge(&mut self.frame.pending, one);
+            self.run_offscreen_refusal_callback(app, |_, app, one| {
+                (request.on_pick)(app.states(), None, one);
+            });
         }
         eprintln!("rune: offscreen pop-up menu callbacks kept asking for menus; dropping remaining");
         self.host.popups.drop_remaining_offscreen();
