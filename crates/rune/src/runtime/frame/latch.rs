@@ -113,7 +113,7 @@ impl RuntimeCore {
         self.host.titlebar.toggle_maximized |= tx.take_cold(|cold| &mut cold.toggle_maximized);
         if let Some(req) = tx.take_cold(|cold| &mut cold.full_screen) { self.host.titlebar.full_screen = Some(req); }
         let keys = tx.take_cold(|cold| &mut cold.keys);
-        if !self.host.in_offscreen_refusal {
+        if !crate::compose::offscreen_refusal_keys_suppressed() {
             for ev in keys { self.key(ev); }
         }
         self.latch_playground(app, tx);
