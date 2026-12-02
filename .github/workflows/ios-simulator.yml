@@ -103,7 +103,65 @@ jobs:
                   window.rootViewController = controller
                   window.makeKeyAndVisible()
                   self.window = window
+                  NotificationCenter.default.addObserver(forName: UIResponder.keyboardDidShowNotification, object: nil, queue: .main) { note in
+                      let frame = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue ?? .zero
+                      Self.say("RUNE_KEYBOARD_SHOWN height=\(frame.height)")
+                  }
+                  if ProcessInfo.processInfo.environment["RUNE_IOS_TYPE"] != nil {
+                      Self.waitForInput(in: controller.view, triesLeft: 60)
+                  }
                   return true
+              }
+
+              static func say(_ line: String) {
+                  print(line)
+                  fflush(stdout)
+              }
+
+              static func firstResponder(in view: UIView) -> UIView? {
+                  if view.isFirstResponder { return view }
+                  return view.subviews.lazy.compactMap { firstResponder(in: $0) }.first
+              }
+
+              static func textInputs(in view: UIView) -> [UIView] {
+                  let own = String(describing: Swift.type(of: view)).contains("RuneTextInput") ? [view] : []
+                  return own + view.subviews.flatMap { textInputs(in: $0) }
+              }
+
+              // The first frame can take many seconds on a simulator without a GPU (shader
+              // compilation), so wait up to 30 s for the autofocused field to take the keyboard.
+              static func waitForInput(in root: UIView, triesLeft: Int) {
+                  DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                      if firstResponder(in: root) is UITextInput {
+                          typeText(into: root)
+                      } else if triesLeft > 0 {
+                          waitForInput(in: root, triesLeft: triesLeft - 1)
+                      } else {
+                          let inputs = textInputs(in: root).map {
+                              "canBecome=\($0.canBecomeFirstResponder) is=\($0.isFirstResponder) window=\($0.window != nil)"
+                          }
+                          say("RUNE_TEXT_INPUT missing after 30 s; RuneTextInput views: \(inputs)")
+                      }
+                  }
+              }
+
+              // What the keyboard sends a first responder: typed text, a composition, its commit
+              // and a delete, then the document as the responder reports it after a frame.
+              static func typeText(into root: UIView) {
+                  guard let responder = firstResponder(in: root), let input = responder as? UITextInput else {
+                      say("RUNE_TEXT_INPUT missing")
+                      return
+                  }
+                  say("RUNE_TEXT_INPUT \(String(describing: Swift.type(of: responder)))")
+                  input.insertText("Rune ")
+                  input.setMarkedText("にほ", selectedRange: NSRange(location: 2, length: 0))
+                  input.setMarkedText("日本", selectedRange: NSRange(location: 2, length: 0))
+                  input.unmarkText()
+                  input.deleteBackward()
+                  DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                      let all = input.textRange(from: input.beginningOfDocument, to: input.endOfDocument)
+                      say("RUNE_TEXT=\(all.flatMap { input.text(in: $0) } ?? "nil")")
+                  }
               }
           }
           EOF
@@ -142,11 +200,18 @@ jobs:
             xcrun simctl spawn "$UDID" log stream --level debug --style compact \
               --predicate "process == \"$4\"" > "shots/$3-oslog.txt" 2>&1 &
             local logger=$!
-            launch=$(SIMCTL_CHILD_RUST_BACKTRACE=1 xcrun simctl launch \
+            launch=$(SIMCTL_CHILD_RUST_BACKTRACE=1 SIMCTL_CHILD_RUNE_IOS_HELLO_FOCUS=1 SIMCTL_CHILD_RUNE_IOS_TYPE=1 \
+              xcrun simctl launch \
               --stdout="$PWD/shots/$3-stdout.txt" --stderr="$PWD/shots/$3-stderr.txt" "$UDID" "$2")
             echo "$launch"
             pid=${launch##*: }
-            sleep 8
+            # The embedded host types once the field takes the keyboard (up to 30 s on a
+            # GPU-less simulator); the standalone app only needs its first frame.
+            for i in $(seq 1 40); do
+              if [ "$3" = hello ] && [ "$i" -gt 8 ]; then break; fi
+              if grep -Eq '^RUNE_TEXT=|^RUNE_TEXT_INPUT missing' "shots/$3-stdout.txt" 2>/dev/null; then sleep 2; break; fi
+              sleep 1
+            done
             xcrun simctl io "$UDID" screenshot "shots/$3-light.png"
             xcrun simctl ui "$UDID" appearance dark
             sleep 3
@@ -164,6 +229,10 @@ jobs:
           }
           run_app Hello.app dev.rune.ios-hello hello ios-hello
           run_app HelloEmbed.app dev.rune.ios-hello-embed embed HelloEmbed
+          echo "--- embed stdout"; cat shots/embed-stdout.txt || true
+          if ! grep -q "RUNE_TEXT=Rune 日$" shots/embed-stdout.txt; then
+            echo "::error::typing through UITextInput did not reach the field"; status=1
+          fi
           cp ~/Library/Logs/DiagnosticReports/*.ips shots/ 2>/dev/null || true
           ls shots
           exit $status
