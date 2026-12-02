@@ -483,6 +483,63 @@ fn offscreen_nested_element_at_send_key_and_shared_callback_budget_are_bounded()
     assert!(!rt.core_mut().host.take_offscreen_urls_refused());
 }
 
+#[cfg(test)]
+#[test]
+fn offscreen_on_panic_drops_send_key_and_cancel_popups_recovers_offscreen_teardown_panics() {
+    use crate::{App, AppSpec, Env, FileDialogOptions, Key, KeyEvent, Mods, PopupItem, PopupMenu, el};
+
+    #[derive(Default)]
+    struct State {
+        panics: usize,
+        key_fired: bool,
+    }
+    let mut spec = AppSpec::new("TeardownPanic", (200.0, 100.0), State::default, |_, _| el());
+    spec.on_key = Some(|s: &mut State, _, _| {
+        s.key_fired = true;
+        true
+    });
+    let mut rt = App::new(spec)
+        .recover_panics(true)
+        .on_panic(|s: &mut State, _, tx| {
+            s.panics += 1;
+            tx.recover_panic();
+            tx.send_key(KeyEvent { key: Key::Text("k".into()), mods: Mods::default() });
+        })
+        .headless_runtime((200.0, 100.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+
+    // 1. on_panic triggered during offscreen refusal cannot smuggle send_key onto a later frame.
+    {
+        let _guard = crate::compose::suppress_offscreen_dialogs();
+        rt.update(|_, tx| {
+            tx.open_file(FileDialogOptions::default(), |_: &mut State, _, _| {
+                panic!("refusal panic");
+            });
+        });
+        assert!(rt.refuse_offscreen_dialogs());
+    }
+    assert_eq!(rt.state.panics, 1);
+    rt.frame(0.0);
+    assert!(!rt.state.key_fired, "send_key from on_panic during offscreen refusal must be dropped");
+
+    // 2. Cancelling a genuine popup during offscreen teardown that queues a panicking offscreen
+    // popup still honors app panic recovery.
+    rt.update(|_, tx| {
+        tx.popup_menu(PopupMenu::new().item(PopupItem::new("g", "Genuine")), (10.0, 10.0), |_: &mut State, _, tx| {
+            tx.popup_menu(PopupMenu::new().item(PopupItem::new("o", "Offscreen")), (10.0, 10.0), |_: &mut State, _, _| {
+                panic!("teardown offscreen popup panic");
+            });
+        });
+    });
+    {
+        let _guard = crate::compose::suppress_offscreen_dialogs();
+        let (core, mut app) = rt.split_mut();
+        core.cancel_popups(&mut app);
+    }
+    assert_eq!(rt.state.panics, 2);
+    assert!(!crate::compose::offscreen_refusal_keys_suppressed());
+}
+
 /// What `Host::shell` does with the pending shell, user-close, and minimize requests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::window) enum ShellCloseAction {
