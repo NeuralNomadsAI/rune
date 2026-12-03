@@ -554,7 +554,8 @@ impl IconButton {
         // accent, any other's (an on toggle's over its own fill) at full strength. Only a button
         // with a hover fill of its own lights it, and only at rest, where the hover is live: the
         // icon of one without would follow its row's hover instead.
-        let off_toggle = self.pressed == Some(false) || self.expanded == Some(false);
+        let on = self.pressed == Some(true) || self.expanded == Some(true);
+        let off_toggle = !on && (self.pressed.is_some() || self.expanded.is_some());
         let lit = (enabled
             && s.hover.a > 0.0
             && matches!(self.variant, IconButtonVariant::Ghost | IconButtonVariant::GhostMuted))
