@@ -675,11 +675,21 @@ impl IconButton {
         } else if danger_custom_live {
             e = e.hover_group_pointer();
         }
+        // Hovering a ghost button lights its icon under the hover fill: a toggle's in the accent,
+        // any other's at full strength.
+        let ghost_hover = (enabled
+            && matches!(self.variant, IconButtonVariant::Ghost | IconButtonVariant::GhostMuted))
+        .then(|| {
+            let toggle = self.pressed.is_some() || self.expanded.is_some();
+            if toggle { k.c.icon_accent } else { k.c.icon_base }
+        });
         e = match self.glyph {
             IconGlyph::Icon(i) => {
                 let mut ic = icon(i, glyph).key("icon").color(ink).a11y_hidden();
                 if danger_icon_live {
                     ic = ic.group_color(k.c.danger.fg);
+                } else if let Some(lit) = ghost_hover {
+                    ic = ic.group_color(lit);
                 }
                 e.child(ic)
             }
