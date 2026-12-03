@@ -383,7 +383,7 @@ unsafe fn run_event(view: &AnyObject, inner: &mut ViewInner, initial: Event) {
                         super::picker::Step::Answered => (inner.waker)(),
                         // SAFETY: `view` is a live `RuneView` on the main thread.
                         super::picker::Step::Open(open) => unsafe {
-                            super::picker::present(view, open, inner.waker.clone())
+                            inner.app.present_file_dialog(view, open, inner.waker.clone())
                         },
                     }
                     if let Some(frame) = frame {

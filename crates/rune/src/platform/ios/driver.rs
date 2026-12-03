@@ -56,6 +56,8 @@ pub(super) trait IosApp {
     fn deliver_file_dialogs(&mut self) -> bool;
     /// Claims the next file dialog the frame asked for.
     fn take_file_dialog(&mut self) -> super::picker::Step;
+    /// Presents the system document picker for an open dialog above `view`.
+    unsafe fn present_file_dialog(&mut self, view: &objc2::runtime::AnyObject, open: super::picker::Open, wake: Waker);
     fn shutdown(&mut self);
 }
 
@@ -82,6 +84,8 @@ pub(super) struct BoxedApp<S: 'static> {
     keyboard_inset: f32,
     /// Carries the app's copies and pastes to the system pasteboard worker and back.
     clipboard: crate::clipboard::Client,
+    /// The view's document picker and its pending results.
+    files: super::picker::Files,
 }
 
 impl<S: 'static> BoxedApp<S> {
@@ -112,6 +116,7 @@ impl<S: 'static> BoxedApp<S> {
             safe_area: [0.0; 4],
             keyboard_inset: 0.0,
             clipboard: crate::clipboard::Client::default(),
+            files: super::picker::Files::default(),
         })
     }
 
@@ -218,6 +223,7 @@ impl<S: 'static> IosApp for BoxedApp<S> {
         self.shared.set_visible(false);
         self.handle.set_non_winit_scale(None);
         if let Some(host) = &mut self.host {
+            self.files.cancel(host.runtime_mut().core_mut());
             host.runtime_mut().window_focus(false);
             host.runtime_mut().set_live_visible(false);
             host.detach_surface();
@@ -296,9 +302,15 @@ impl<S: 'static> IosApp for BoxedApp<S> {
     }
 
     fn deliver_file_dialogs(&mut self) -> bool {
-        self.host
-            .as_mut()
-            .is_some_and(|host| super::picker::deliver(host.runtime_mut().core_mut()))
+        let Some(host) = self.host.as_mut() else {
+            return false;
+        };
+        self.files.deliver(host.runtime_mut().core_mut())
+    }
+
+    unsafe fn present_file_dialog(&mut self, view: &objc2::runtime::AnyObject, open: super::picker::Open, wake: Waker) {
+        // SAFETY: the caller passes the live view on the main thread.
+        unsafe { self.files.present(view, open, wake) }
     }
 
     fn take_file_dialog(&mut self) -> super::picker::Step {

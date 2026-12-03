@@ -1,8 +1,10 @@
 //! File dialogs on iOS. Opening presents `UIDocumentPickerViewController` in copy mode, so picked
-//! files arrive as local copies in the app's container. Saving writes into the app's `Documents`
-//! folder, which the Files app shows under the app's name. Folder dialogs are refused.
+//! files arrive as local copies in the app's container. Saving creates a new file in the app's
+//! `Documents` folder, which the Files app shows under the app's name. Folder dialogs are refused.
+//! Each view owns its picker and the results it delivers ([`Files`]).
 //!
 //! The answer mapping and file naming compile on every target so they are unit-tested off-device.
+#![cfg_attr(not(target_os = "ios"), allow(dead_code))]
 
 use std::path::{Path, PathBuf};
 
@@ -53,7 +55,7 @@ pub(crate) fn take(rt: &mut RuntimeCore, documents: Option<&Path>) -> Step {
             .ok_or_else(|| FileDialogError("the app's Documents folder is unavailable".into()))
             .and_then(|dir| {
                 std::fs::create_dir_all(dir).map_err(|e| FileDialogError(e.to_string()))?;
-                Ok(unique_path(dir, options.file_name.as_deref()))
+                reserve(dir, options.file_name.as_deref()).map_err(|e| FileDialogError(e.to_string()))
             })
             .map(|path| {
                 if handles {
@@ -84,35 +86,43 @@ pub(crate) fn outcome(open: Open, picked: Picked) -> DialogOutcome {
     })
 }
 
-/// `dir/name`, or `dir/stem (2).ext` and so on when a file already has that name.
-pub(crate) fn unique_path(dir: &Path, name: Option<&str>) -> PathBuf {
+/// A name the Files app shows: path separators replaced, and a leading dot (which hides a file
+/// there) kept behind an underscore.
+pub(crate) fn visible_name(name: Option<&str>) -> String {
     let name = name
         .map(|n| n.trim().replace(['/', '\\', ':'], "_"))
         .filter(|n| !n.is_empty() && n != "." && n != "..")
         .unwrap_or_else(|| "file".into());
-    let first = dir.join(&name);
-    if !first.exists() {
-        return first;
-    }
+    if name.starts_with('.') { format!("_{name}") } else { name }
+}
+
+/// Creates a new empty file `dir/name`, or `dir/stem (2).ext` and so on when that name is
+/// taken, so a save never replaces an existing file.
+pub(crate) fn reserve(dir: &Path, name: Option<&str>) -> std::io::Result<PathBuf> {
+    let name = visible_name(name);
     let (stem, ext) = match name.rsplit_once('.') {
-        Some((stem, ext)) if !stem.is_empty() => (stem.to_string(), format!(".{ext}")),
+        Some((stem, ext)) if !stem.is_empty() && !stem.ends_with('_') => (stem.to_string(), format!(".{ext}")),
         _ => (name.clone(), String::new()),
     };
-    (2..)
-        .map(|n| dir.join(format!("{stem} ({n}){ext}")))
-        .find(|path| !path.exists())
-        .unwrap_or(first)
+    for n in 1..10_000u32 {
+        let path = if n == 1 { dir.join(&name) } else { dir.join(format!("{stem} ({n}){ext}")) };
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(_) => return Ok(path),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::Error::other("no free file name"))
 }
 
 #[cfg(target_os = "ios")]
-pub(crate) use native::{deliver, documents_dir, present};
+pub(crate) use native::{Files, documents_dir};
 
 #[cfg(target_os = "ios")]
 #[allow(unsafe_code)]
 mod native {
-    use std::cell::RefCell;
     use std::path::PathBuf;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     use objc2::rc::{Allocated, Retained};
     use objc2::runtime::{AnyClass, AnyObject, Bool, NSObject};
@@ -125,17 +135,17 @@ mod native {
     #[link(name = "UniformTypeIdentifiers", kind = "framework")]
     unsafe extern "C" {}
 
-    /// Picker results waiting for the next frame.
-    static PICKED: Mutex<Vec<(Open, Picked)>> = Mutex::new(Vec::new());
+    type Results = Arc<Mutex<Vec<(Open, Picked)>>>;
 
-    thread_local! {
-        /// UIKit holds the picker's delegate weakly: keep it alive while the picker shows.
-        static CURRENT: RefCell<Option<Retained<PickerDelegate>>> = const { RefCell::new(None) };
+    fn push(results: &Results, open: Open, picked: Picked, wake: &Waker) {
+        results.lock().unwrap_or_else(|e| e.into_inner()).push((open, picked));
+        wake();
     }
 
     struct Ivars {
         open: Open,
         wake: Waker,
+        results: Results,
     }
 
     define_class!(
@@ -173,33 +183,65 @@ mod native {
     );
 
     impl PickerDelegate {
-        fn new(mtm: MainThreadMarker, open: Open, wake: Waker) -> Retained<Self> {
+        fn new(mtm: MainThreadMarker, ivars: Ivars) -> Retained<Self> {
             let this: Allocated<Self> = Self::alloc(mtm);
-            let this = this.set_ivars(Ivars { open, wake });
+            let this = this.set_ivars(ivars);
             // SAFETY: `NSObject`'s `init` initializes the freshly allocated delegate.
             unsafe { msg_send![super(this), init] }
         }
 
         fn finish(&self, picked: Picked) {
             let ivars = self.ivars();
-            push(ivars.open, picked, &ivars.wake);
-            CURRENT.with(|current| current.borrow_mut().take());
+            push(&ivars.results, ivars.open, picked, &ivars.wake);
         }
     }
 
-    fn push(open: Open, picked: Picked, wake: &Waker) {
-        PICKED.lock().unwrap_or_else(|e| e.into_inner()).push((open, picked));
-        wake();
+    /// The picker a view shows, and the results waiting for its next frame.
+    #[derive(Default)]
+    pub(crate) struct Files {
+        results: Results,
+        /// The picker on screen and its delegate, which UIKit holds weakly.
+        showing: Option<(Open, Retained<AnyObject>, Retained<PickerDelegate>)>,
     }
 
-    /// Answers the dialogs whose picker finished; true when any did.
-    pub(crate) fn deliver(rt: &mut RuntimeCore) -> bool {
-        let picked = std::mem::take(&mut *PICKED.lock().unwrap_or_else(|e| e.into_inner()));
-        let any = !picked.is_empty();
-        for (open, picked) in picked {
-            rt.answer_file_dialog(open.id, outcome(open, picked));
+    impl Files {
+        /// Answers the dialogs whose picker finished; true when any did.
+        pub(crate) fn deliver(&mut self, rt: &mut RuntimeCore) -> bool {
+            let picked = std::mem::take(&mut *self.results.lock().unwrap_or_else(|e| e.into_inner()));
+            let any = !picked.is_empty();
+            for (open, picked) in picked {
+                if self.showing.as_ref().is_some_and(|(shown, ..)| shown.id == open.id) {
+                    self.showing = None;
+                }
+                rt.answer_file_dialog(open.id, outcome(open, picked));
+            }
+            any
         }
-        any
+
+        /// Closes a picker still on screen and answers its dialog as cancelled, when the view
+        /// leaves its window or shuts down.
+        pub(crate) fn cancel(&mut self, rt: &mut RuntimeCore) {
+            self.deliver(rt);
+            if let Some((open, controller, _)) = self.showing.take() {
+                let done: Option<&block2::Block<dyn Fn()>> = None;
+                // SAFETY: the retained picker controller, dismissed on the main thread.
+                unsafe { let _: () = msg_send![&*controller, dismissViewControllerAnimated: Bool::NO, completion: done]; }
+                rt.answer_file_dialog(open.id, outcome(open, Picked::Cancelled));
+            }
+        }
+
+        /// Presents the system document picker for `open` above `view`'s window; a failure is
+        /// answered on the next frame.
+        ///
+        /// # Safety
+        /// `view` is a live `UIView` and this runs on the main thread.
+        pub(crate) unsafe fn present(&mut self, view: &AnyObject, open: Open, wake: Waker) {
+            // SAFETY: the caller's contract.
+            match unsafe { try_present(view, open, wake.clone(), self.results.clone()) } {
+                Ok((controller, delegate)) => self.showing = Some((open, controller, delegate)),
+                Err(message) => push(&self.results, open, Picked::Failed(message), &wake),
+            }
+        }
     }
 
     /// The app container's `Documents` folder, which the Files app shows.
@@ -207,19 +249,12 @@ mod native {
         std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Documents"))
     }
 
-    /// Presents the system document picker for `open` above `view`'s window. A failure is
-    /// answered on the next frame.
-    ///
-    /// # Safety
-    /// `view` is a live `UIView` and this runs on the main thread.
-    pub(crate) unsafe fn present(view: &AnyObject, open: Open, wake: Waker) {
-        // SAFETY: the caller's contract.
-        if let Err(message) = unsafe { try_present(view, open, wake.clone()) } {
-            push(open, Picked::Failed(message), &wake);
-        }
-    }
-
-    unsafe fn try_present(view: &AnyObject, open: Open, wake: Waker) -> Result<(), String> {
+    unsafe fn try_present(
+        view: &AnyObject,
+        open: Open,
+        wake: Waker,
+        results: Results,
+    ) -> Result<(Retained<AnyObject>, Retained<PickerDelegate>), String> {
         let mtm = MainThreadMarker::new().ok_or("the document picker needs the main thread")?;
         let class = |name: &std::ffi::CStr| AnyClass::get(name).ok_or_else(|| format!("{name:?} unavailable"));
         let (types_class, array_class, picker_class) =
@@ -238,7 +273,7 @@ mod native {
                 msg_send![allocated, initForOpeningContentTypes: types, asCopy: Bool::YES];
             let picker = Retained::from_raw(picker).ok_or("the document picker could not be created")?;
             let _: () = msg_send![&*picker, setAllowsMultipleSelection: Bool::new(open.multiple)];
-            let delegate = PickerDelegate::new(mtm, open, wake);
+            let delegate = PickerDelegate::new(mtm, Ivars { open, wake, results });
             let _: () = msg_send![&*picker, setDelegate: &*delegate];
             let window: *mut AnyObject = msg_send![view, window];
             if window.is_null() {
@@ -253,13 +288,20 @@ mod native {
                 if next.is_null() {
                     break;
                 }
+                let leaving: Bool = msg_send![next, isBeingDismissed];
+                if leaving.as_bool() {
+                    break;
+                }
                 presenter = next;
             }
-            CURRENT.with(|current| *current.borrow_mut() = Some(delegate));
             let done: Option<&block2::Block<dyn Fn()>> = None;
             let _: () = msg_send![presenter, presentViewController: &*picker, animated: Bool::YES, completion: done];
+            let presenting: *mut AnyObject = msg_send![&*picker, presentingViewController];
+            if presenting.is_null() {
+                return Err("the document picker could not be presented".into());
+            }
+            Ok((picker, delegate))
         }
-        Ok(())
     }
 }
 
@@ -268,16 +310,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn saved_files_keep_their_name_and_never_overwrite() {
+    fn saves_reserve_a_new_visible_file_and_never_reuse_a_name() {
         let dir = std::env::temp_dir().join(format!("rune-ios-picker-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(unique_path(&dir, Some("report.md")), dir.join("report.md"));
-        std::fs::write(dir.join("report.md"), b"1").unwrap();
-        assert_eq!(unique_path(&dir, Some("report.md")), dir.join("report (2).md"));
-        std::fs::write(dir.join("report (2).md"), b"2").unwrap();
-        assert_eq!(unique_path(&dir, Some("report.md")), dir.join("report (3).md"));
-        assert_eq!(unique_path(&dir, Some("../a/b")), dir.join(".._a_b"));
-        assert_eq!(unique_path(&dir, None), dir.join("file"));
+        assert_eq!(reserve(&dir, Some("report.md")).unwrap(), dir.join("report.md"));
+        assert_eq!(reserve(&dir, Some("report.md")).unwrap(), dir.join("report (2).md"));
+        assert_eq!(reserve(&dir, Some("report.md")).unwrap(), dir.join("report (3).md"));
+        assert_eq!(reserve(&dir, Some("../a/b")).unwrap(), dir.join("_.._a_b"));
+        assert_eq!(reserve(&dir, Some(".env")).unwrap(), dir.join("_.env"));
+        assert_eq!(reserve(&dir, Some(".env")).unwrap(), dir.join("_.env (2)"));
+        assert_eq!(reserve(&dir, None).unwrap(), dir.join("file"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
