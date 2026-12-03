@@ -635,19 +635,20 @@ impl IconButton {
         let danger_icon_live = self.variant == IconButtonVariant::GhostDanger
             && self.state == State::Rest
             && matches!(self.glyph, IconGlyph::Icon(_));
-        e = paint(k, e, s, self.state, true);
-        if danger_icon_live {
-            e = e.press_color(k.c.danger.fg);
-        }
         // Hovering a ghost button lights its icon under the hover fill: an off toggle's in the
         // accent, any other's (an on toggle's over its own fill) at full strength. Only a button
         // with a hover fill of its own lights it, and only at rest, where the hover is live: the
         // icon of one without would follow its row's hover instead.
-        let off_toggle = self.pressed == Some(false) || self.expanded == Some(false);
+        let on = self.pressed == Some(true) || self.expanded == Some(true);
+        let off_toggle = !on && (self.pressed.is_some() || self.expanded.is_some());
         let lit = (enabled
             && s.hover.a > 0.0
             && matches!(self.variant, IconButtonVariant::Ghost | IconButtonVariant::GhostMuted))
         .then(|| if off_toggle { k.c.icon_accent } else { k.c.icon_base });
+        e = paint(k, e, s, self.state, true);
+        if danger_icon_live {
+            e = e.press_color(k.c.danger.fg);
+        }
         let child = match self.glyph {
             IconGlyph::Icon(i) => {
                 let mut ic = icon(i, glyph)
