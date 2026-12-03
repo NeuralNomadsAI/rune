@@ -41,6 +41,8 @@ mod windows;
 mod x11;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "ios")]
+mod ios;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 #[cfg(target_os = "linux")]
@@ -56,7 +58,7 @@ pub use content::{ClipboardContent, ClipboardImage, CopyError, CopyImageError, M
 pub(crate) use content::valid_image_size;
 pub use html::sanitize_html;
 pub use memory::{MemoryClipboard, memory};
-#[cfg(any(test, target_os = "ios"))]
+#[cfg(test)]
 use memory::Board;
 pub use offer::{ClipboardOffer, MAX_FORMAT_BYTES, is_valid_mime};
 pub(crate) use offer::is_plain_text_mime;
@@ -539,7 +541,7 @@ trait Backend {
 /// How often the worker checks that a held secret is still on the clipboard. Where there is no
 /// change count (Linux) it compares the text's fingerprint, so it checks less often.
 #[cfg(not(target_arch = "wasm32"))]
-const WATCH: Duration = if cfg!(any(target_os = "macos", target_os = "windows", target_os = "android")) {
+const WATCH: Duration = if cfg!(any(target_os = "macos", target_os = "windows", target_os = "android", target_os = "ios")) {
     Duration::from_millis(250)
 } else {
     Duration::from_secs(1)

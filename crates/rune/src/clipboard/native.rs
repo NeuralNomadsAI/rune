@@ -321,7 +321,7 @@ fn worker_handle() -> &'static Worker {
 
 #[cfg(target_os = "ios")]
 fn worker_handle() -> &'static Worker {
-    WORKER.get_or_init(|| Worker::spawn(|| None::<Board>))
+    WORKER.get_or_init(|| Worker::spawn(super::ios::open))
 }
 
 #[cfg(target_os = "android")]
