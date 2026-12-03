@@ -7,8 +7,11 @@
 #![cfg_attr(not(target_os = "ios"), allow(dead_code))]
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
-use crate::file_dialog::{DialogAnswer, DialogOutcome, FileDialogError, FileDialogKind, FileHandle};
+use crate::file_dialog::{
+    DialogAnswer, DialogOutcome, FileDialogError, FileDialogKind, FileHandle, FileHandleProvider,
+};
 use crate::runtime::RuntimeCore;
 
 /// An open dialog waiting for the system picker.
@@ -55,14 +58,15 @@ pub(crate) fn take(rt: &mut RuntimeCore, documents: Option<&Path>) -> Step {
             .ok_or_else(|| FileDialogError("the app's Documents folder is unavailable".into()))
             .and_then(|dir| {
                 std::fs::create_dir_all(dir).map_err(|e| FileDialogError(e.to_string()))?;
-                reserve(dir, options.file_name.as_deref()).map_err(|e| FileDialogError(e.to_string()))
-            })
-            .map(|path| {
-                if handles {
-                    DialogAnswer::Handles(Some(vec![FileHandle::from_path(path)]))
+                let name = options.file_name.as_deref();
+                Ok(if handles {
+                    let file = DocumentsFile { dir: dir.to_path_buf(), name: name.map(str::to_owned), path: Mutex::default() };
+                    DialogAnswer::Handles(Some(vec![FileHandle::from_provider(visible_name(name), file)]))
                 } else {
-                    DialogAnswer::Single(Some(path))
-                }
+                    // Limit: a path answer cannot defer its name to the write, so another file
+                    // can still take it first; handle-based saves reserve it as they write.
+                    DialogAnswer::Single(Some(free_path(dir, name)))
+                })
             }),
     };
     rt.answer_file_dialog(id, outcome);
@@ -96,23 +100,61 @@ pub(crate) fn visible_name(name: Option<&str>) -> String {
     if name.starts_with('.') { format!("_{name}") } else { name }
 }
 
-/// Creates a new empty file `dir/name`, or `dir/stem (2).ext` and so on when that name is
-/// taken, so a save never replaces an existing file.
-pub(crate) fn reserve(dir: &Path, name: Option<&str>) -> std::io::Result<PathBuf> {
+/// `name`'s candidates in `dir`: the name itself, then `stem (2).ext`, `stem (3).ext`...; a
+/// former dot-file keeps its whole name as the stem.
+fn candidates(dir: &Path, name: Option<&str>) -> impl Iterator<Item = PathBuf> {
+    let dotfile = name.is_some_and(|n| n.trim().starts_with('.'));
     let name = visible_name(name);
     let (stem, ext) = match name.rsplit_once('.') {
-        Some((stem, ext)) if !stem.is_empty() && !stem.ends_with('_') => (stem.to_string(), format!(".{ext}")),
+        Some((stem, ext)) if !dotfile && !stem.is_empty() => (stem.to_string(), format!(".{ext}")),
         _ => (name.clone(), String::new()),
     };
-    for n in 1..10_000u32 {
-        let path = if n == 1 { dir.join(&name) } else { dir.join(format!("{stem} ({n}){ext}")) };
+    let dir = dir.to_path_buf();
+    (1..10_000u32).map(move |n| if n == 1 { dir.join(&name) } else { dir.join(format!("{stem} ({n}){ext}")) })
+}
+
+/// The first of `name`'s candidates in `dir` no file holds yet.
+pub(crate) fn free_path(dir: &Path, name: Option<&str>) -> PathBuf {
+    candidates(dir, name).find(|path| !path.exists()).unwrap_or_else(|| dir.join(visible_name(name)))
+}
+
+/// Creates the first of `name`'s candidates in `dir` no file holds, so a save never replaces an
+/// existing file.
+pub(crate) fn reserve(dir: &Path, name: Option<&str>) -> std::io::Result<(PathBuf, std::fs::File)> {
+    for path in candidates(dir, name) {
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(_) => return Ok(path),
+            Ok(file) => return Ok((path, file)),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
         }
     }
     Err(std::io::Error::other("no free file name"))
+}
+
+/// A save in the Documents folder whose file is created on its first write, so a save the app
+/// gives up leaves nothing behind.
+struct DocumentsFile {
+    dir: PathBuf,
+    name: Option<String>,
+    path: Mutex<Option<PathBuf>>,
+}
+
+impl FileHandleProvider for DocumentsFile {
+    fn reader(&self) -> std::io::Result<Box<dyn std::io::Read + Send>> {
+        let path = self.path.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let path = path.ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "nothing saved yet"))?;
+        Ok(Box::new(std::fs::File::open(path)?))
+    }
+
+    fn writer(&self) -> std::io::Result<Box<dyn std::io::Write + Send>> {
+        let mut slot = self.path.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(path) = slot.as_ref() {
+            return Ok(Box::new(std::fs::File::create(path)?));
+        }
+        let (path, file) = reserve(&self.dir, self.name.as_deref())?;
+        *slot = Some(path);
+        Ok(Box::new(file))
+    }
 }
 
 #[cfg(target_os = "ios")]
@@ -218,15 +260,14 @@ mod native {
             any
         }
 
-        /// Closes a picker still on screen and answers its dialog as cancelled, when the view
-        /// leaves its window or shuts down.
-        pub(crate) fn cancel(&mut self, rt: &mut RuntimeCore) {
-            self.deliver(rt);
-            if let Some((open, controller, _)) = self.showing.take() {
+        /// Closes a picker still on screen and drops pending results, when the view shuts down
+        /// (its runtime then cancels the dialogs).
+        pub(crate) fn dismiss(&mut self) {
+            self.results.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            if let Some((_, controller, _)) = self.showing.take() {
                 let done: Option<&block2::Block<dyn Fn()>> = None;
                 // SAFETY: the retained picker controller, dismissed on the main thread.
                 unsafe { let _: () = msg_send![&*controller, dismissViewControllerAnimated: Bool::NO, completion: done]; }
-                rt.answer_file_dialog(open.id, outcome(open, Picked::Cancelled));
             }
         }
 
@@ -313,13 +354,32 @@ mod tests {
     fn saves_reserve_a_new_visible_file_and_never_reuse_a_name() {
         let dir = std::env::temp_dir().join(format!("rune-ios-picker-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(reserve(&dir, Some("report.md")).unwrap(), dir.join("report.md"));
-        assert_eq!(reserve(&dir, Some("report.md")).unwrap(), dir.join("report (2).md"));
-        assert_eq!(reserve(&dir, Some("report.md")).unwrap(), dir.join("report (3).md"));
-        assert_eq!(reserve(&dir, Some("../a/b")).unwrap(), dir.join("_.._a_b"));
-        assert_eq!(reserve(&dir, Some(".env")).unwrap(), dir.join("_.env"));
-        assert_eq!(reserve(&dir, Some(".env")).unwrap(), dir.join("_.env (2)"));
-        assert_eq!(reserve(&dir, None).unwrap(), dir.join("file"));
+        let reserved = |name| reserve(&dir, name).unwrap().0;
+        assert_eq!(reserved(Some("report.md")), dir.join("report.md"));
+        assert_eq!(reserved(Some("report.md")), dir.join("report (2).md"));
+        assert_eq!(reserved(Some("report.md")), dir.join("report (3).md"));
+        assert_eq!(reserved(Some("report_.pdf")), dir.join("report_.pdf"));
+        assert_eq!(reserved(Some("report_.pdf")), dir.join("report_ (2).pdf"));
+        assert_eq!(reserved(Some("../a/b")), dir.join("_.._a_b"));
+        assert_eq!(reserved(Some(".env")), dir.join("_.env"));
+        assert_eq!(reserved(Some(".env")), dir.join("_.env (2)"));
+        assert_eq!(reserved(None), dir.join("file"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_save_creates_its_file_only_when_written() {
+        let dir = std::env::temp_dir().join(format!("rune-ios-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = || DocumentsFile { dir: dir.clone(), name: Some("notes.txt".into()), path: Mutex::default() };
+        let declined = FileHandle::from_provider("notes.txt", file());
+        drop(declined);
+        assert!(!dir.join("notes.txt").exists(), "a save never written leaves nothing behind");
+        let saved = FileHandle::from_provider("notes.txt", file());
+        saved.write_bytes(b"one").unwrap();
+        saved.write_bytes(b"two").unwrap();
+        assert_eq!(std::fs::read(dir.join("notes.txt")).unwrap(), b"two");
+        assert!(!dir.join("notes (2).txt").exists(), "rewriting keeps the same file");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

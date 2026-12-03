@@ -222,8 +222,9 @@ impl<S: 'static> IosApp for BoxedApp<S> {
     fn detach_layer(&mut self) {
         self.shared.set_visible(false);
         self.handle.set_non_winit_scale(None);
+        // A full-screen document picker can take the view out of its window: it keeps its
+        // picker, whose answer the next frame delivers.
         if let Some(host) = &mut self.host {
-            self.files.cancel(host.runtime_mut().core_mut());
             host.runtime_mut().window_focus(false);
             host.runtime_mut().set_live_visible(false);
             host.detach_surface();
@@ -322,6 +323,11 @@ impl<S: 'static> IosApp for BoxedApp<S> {
     }
 
     fn shutdown(&mut self) {
+        self.files.dismiss();
+        if let Some(host) = &mut self.host {
+            // Runs the open dialogs' callbacks before the runtime goes.
+            host.runtime_mut().cancel_file_dialogs();
+        }
         self.detach_layer();
         self.ready_notified = false;
         self.handle.set_ready(false);
