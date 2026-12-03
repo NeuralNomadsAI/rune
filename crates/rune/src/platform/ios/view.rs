@@ -376,7 +376,17 @@ unsafe fn run_event(view: &AnyObject, inner: &mut ViewInner, initial: Event) {
                     schedule_wake_after(Arc::clone(&inner.slot), attempt, secs);
                 }
                 Effect::DrawFrame => {
-                    if let Some(frame) = inner.app.frame() {
+                    inner.app.deliver_file_dialogs();
+                    let frame = inner.app.frame();
+                    match inner.app.take_file_dialog() {
+                        super::picker::Step::None => {}
+                        super::picker::Step::Answered => (inner.waker)(),
+                        // SAFETY: `view` is a live `RuneView` on the main thread.
+                        super::picker::Step::Open(open) => unsafe {
+                            super::picker::present(view, open, inner.waker.clone())
+                        },
+                    }
+                    if let Some(frame) = frame {
                         let _ = inner.app.take_haptics();
                         inner.text_state = inner.app.text_state();
                         queue.push(Event::FrameDone {

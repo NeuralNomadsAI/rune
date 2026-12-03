@@ -25,6 +25,8 @@ mod keyboard;
 pub(crate) mod machine;
 #[cfg(test)]
 mod machine_tests;
+#[cfg(any(target_os = "ios", test))]
+pub(crate) mod picker;
 pub(crate) mod text;
 pub(crate) mod touch;
 #[cfg(test)]

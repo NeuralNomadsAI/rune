@@ -52,6 +52,10 @@ pub(super) trait IosApp {
     /// The keyboard's session for a target closed.
     fn text_retired(&mut self, target: text::session::Target);
     fn take_haptics(&mut self) -> Vec<Haptic>;
+    /// Answers file dialogs whose system picker finished; true when any did.
+    fn deliver_file_dialogs(&mut self) -> bool;
+    /// Claims the next file dialog the frame asked for.
+    fn take_file_dialog(&mut self) -> super::picker::Step;
     fn shutdown(&mut self);
 }
 
@@ -200,6 +204,8 @@ impl<S: 'static> IosApp for BoxedApp<S> {
             let rt = host.runtime_mut();
             rt.set_live_visible(true);
             rt.window_focus(true);
+            // The view presents file dialogs through the system document picker.
+            rt.core_mut().host.file_dialogs = true;
         }
         self.host = Some(host);
         self.shared.set_visible(true);
@@ -287,6 +293,20 @@ impl<S: 'static> IosApp for BoxedApp<S> {
 
     fn take_haptics(&mut self) -> Vec<Haptic> {
         self.host.as_mut().map_or_else(Vec::new, LayerHost::take_haptics)
+    }
+
+    fn deliver_file_dialogs(&mut self) -> bool {
+        self.host
+            .as_mut()
+            .is_some_and(|host| super::picker::deliver(host.runtime_mut().core_mut()))
+    }
+
+    fn take_file_dialog(&mut self) -> super::picker::Step {
+        let Some(host) = self.host.as_mut() else {
+            return super::picker::Step::None;
+        };
+        let documents = super::picker::documents_dir();
+        super::picker::take(host.runtime_mut().core_mut(), documents.as_deref())
     }
 
     fn shutdown(&mut self) {
