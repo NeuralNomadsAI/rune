@@ -123,6 +123,8 @@ pub(crate) struct CxCore {
     pub(super) primary_pointer_read: std::cell::Cell<bool>,
     pub(super) safe_area: [f32; 4],
     pub(super) keyboard_inset: f32,
+    /// `Cx::popup_menu_fallback_open`.
+    pub(super) popup_fallback_open: bool,
     pub(super) layout: layout_read::LayoutRects,
     pub(super) layout_reads: std::cell::RefCell<layout_read::LayoutReads>,
 }

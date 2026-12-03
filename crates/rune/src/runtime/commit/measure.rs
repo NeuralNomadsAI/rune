@@ -88,6 +88,7 @@ impl RuntimeCore {
             chrome: self.host.titlebar.insets.zoomed(self.host.zoom.k),
             safe_area: self.safe_area(),
             keyboard_inset: self.keyboard_inset(),
+            popup_fallback_open: self.host.popup_fallback.is_active(),
             maximized: self.host.maximized,
             full_screen: self.host.full_screen,
             keep_awake: self.host.keep_awake,
@@ -370,6 +371,7 @@ impl Measurement<'_> {
             primary_pointer_read: std::cell::Cell::new(false),
             safe_area: this.safe_area,
             keyboard_inset: this.keyboard_inset,
+            popup_fallback_open: this.popup_fallback_open,
             layout: this.layout_seen.clone(),
             layout_reads: Default::default(),
         };
