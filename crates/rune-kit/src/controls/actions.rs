@@ -702,13 +702,15 @@ impl IconButton {
         } else if danger_custom_live {
             e = e.hover_group_pointer();
         }
-        // Hovering a ghost button lights its icon under the hover fill: a toggle's in the accent,
-        // any other's at full strength. Only a button with a hover fill of its own lights it; the
+        // Hovering a ghost button lights its icon under the hover fill: an off toggle's in the
+        // accent, any other's (an on toggle's over its own fill) at full strength. Only a button
+        // with a hover fill of its own lights it, and only at rest, where the hover is live: the
         // icon of one without would follow its row's hover instead.
+        let off_toggle = self.pressed == Some(false) || self.expanded == Some(false);
         let lit = (enabled
             && s.hover.a > 0.0
             && matches!(self.variant, IconButtonVariant::Ghost | IconButtonVariant::GhostMuted))
-        .then(|| if self.pressed.is_some() || self.expanded.is_some() { k.c.icon_accent } else { k.c.icon_base });
+        .then(|| if off_toggle { k.c.icon_accent } else { k.c.icon_base });
         e = match self.glyph {
             IconGlyph::Icon(i) => {
                 let mut ic = icon(i, glyph)
@@ -717,7 +719,7 @@ impl IconButton {
                     .a11y_hidden();
                 if danger_icon_live {
                     ic = ic.group_color(k.c.danger.fg);
-                } else if let Some(lit) = lit {
+                } else if let Some(lit) = lit.filter(|_| self.state == State::Rest) {
                     ic = ic.group_color(lit);
                 }
                 e.child(ic)
