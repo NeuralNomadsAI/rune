@@ -150,9 +150,19 @@ unsafe fn set_cell_ptr(view: &mut AnyObject, ptr: *mut ViewCell) {
 }
 
 unsafe fn read_view_geometry(view: &AnyObject) -> ((f32, f32), f32) {
-    // SAFETY: `bounds` and `contentScaleFactor` are standard `UIView` properties on main thread.
+    // SAFETY: `bounds`, `traitCollection.displayScale` and `contentScaleFactor` are standard
+    // `UIView` properties on main thread.
     let bounds: CGRect = unsafe { msg_send![view, bounds] };
-    let raw_scale: CGFloat = unsafe { msg_send![view, contentScaleFactor] };
+    // A view backed by a custom layer keeps `contentScaleFactor` at 1.0 until told otherwise, so
+    // the display's own scale comes from the trait collection and is handed to the view.
+    let traits: *mut AnyObject = unsafe { msg_send![view, traitCollection] };
+    let display_scale: CGFloat =
+        if traits.is_null() { 0.0 } else { unsafe { msg_send![traits, displayScale] } };
+    let current: CGFloat = unsafe { msg_send![view, contentScaleFactor] };
+    if display_scale.is_finite() && display_scale > 0.0 && display_scale != current {
+        let _: () = unsafe { msg_send![view, setContentScaleFactor: display_scale] };
+    }
+    let raw_scale = if display_scale.is_finite() && display_scale > 0.0 { display_scale } else { current };
     let mut scale = raw_scale as f32;
     if (!scale.is_finite() || scale <= 0.0)
         && let Some(screen_cls) = AnyClass::get(c"UIScreen")
