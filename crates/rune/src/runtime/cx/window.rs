@@ -272,6 +272,12 @@ impl<S> Cx<S> {
     /// ```
     #[inline(always)]
     pub fn window_backdrop(&self) -> crate::WindowBackdrop { self.core.window_backdrop() }
+    /// Whether the last menu handed to [`App::on_popup_menu`](crate::App::on_popup_menu) still
+    /// waits for [`Tx::resolve_popup_menu`](crate::Tx::resolve_popup_menu): false once it was
+    /// answered or Rune dismissed it (for example when the window loses focus), so a view draws
+    /// only menus still open.
+    #[inline(always)]
+    pub fn popup_menu_fallback_open(&self) -> bool { self.core.popup_fallback_open }
     /// Whether the active surface and OS/compositor can currently activate `backdrop`, even while
     /// [`WindowBackdrop::None`](crate::WindowBackdrop::None) is selected.
     ///
