@@ -189,6 +189,41 @@ fn fallback_handles_point_key_layout_wait_zoom_submenus_invalid_ids_and_stale_re
 }
 
 #[test]
+fn views_see_whether_the_delivered_menu_is_still_open() {
+    #[derive(Default)]
+    struct S {
+        open: std::cell::Cell<bool>,
+    }
+    fn view(s: &S, cx: &mut Cx<S>) -> El {
+        s.open.set(cx.popup_menu_fallback_open());
+        el().key("root").size(300.0, 200.0)
+    }
+
+    let mut rt = App::new(AppSpec::new("fallback-open", (300.0, 200.0), S::default, view))
+        .on_popup_menu(|_: &mut S, _: PopupMenuRequest, _| {})
+        .headless_runtime((300.0, 200.0), Env::new(true, 1.0));
+    rt.core_mut().host.force_popup_menu_fallback = true;
+    rt.window_focus(true);
+    rt.frame(0.0);
+    assert!(!rt.state.open.get());
+    rt.update(|_, tx| tx.popup_menu(PopupMenu::new().item(PopupItem::new("a", "A")), (10.0, 10.0), |_: &mut S, _, _| {}));
+    rt.frame(0.0);
+    rt.frame(0.0);
+    assert!(rt.state.open.get(), "a delivered menu waits for its answer");
+    // Rune dismisses it on blur without the app answering: views stop drawing it.
+    rt.window_focus(false);
+    rt.frame(0.0);
+    assert!(!rt.state.open.get());
+    rt.window_focus(true);
+    rt.update(|_, tx| tx.popup_menu(PopupMenu::new().item(PopupItem::new("b", "B")), (10.0, 10.0), |_: &mut S, _, _| {}));
+    rt.frame(0.0);
+    rt.frame(0.0);
+    rt.update(|_, tx| tx.resolve_popup_menu(Some("b")));
+    rt.frame(0.0);
+    assert!(!rt.state.open.get(), "an answered menu is closed");
+}
+
+#[test]
 fn queued_batch_supersede_blur_and_window_cancel_resolve_each_menu_once() {
     #[derive(Default)]
     struct S {
