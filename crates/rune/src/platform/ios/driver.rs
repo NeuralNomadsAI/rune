@@ -76,6 +76,8 @@ pub(super) struct BoxedApp<S: 'static> {
     system_dark: bool,
     safe_area: [f32; 4],
     keyboard_inset: f32,
+    /// Carries the app's copies and pastes to the system pasteboard worker and back.
+    clipboard: crate::clipboard::Client,
 }
 
 impl<S: 'static> BoxedApp<S> {
@@ -105,6 +107,7 @@ impl<S: 'static> BoxedApp<S> {
             system_dark: true,
             safe_area: [0.0; 4],
             keyboard_inset: 0.0,
+            clipboard: crate::clipboard::Client::default(),
         })
     }
 
@@ -146,6 +149,7 @@ impl<S: 'static> Drop for BoxedApp<S> {
 
 impl<S: 'static> IosApp for BoxedApp<S> {
     fn connect_waker(&mut self, wake: Waker) {
+        self.clipboard.connect(wake.clone());
         self.shared.connect(wake);
     }
 
@@ -251,8 +255,10 @@ impl<S: 'static> IosApp for BoxedApp<S> {
 
     fn frame(&mut self) -> Option<EmbedFrame> {
         let host = self.host.as_mut()?;
+        let _ = self.clipboard.receive_core(host.runtime_mut().core_mut());
         let _ = self.shared.drain_window(host.runtime_mut(), |_| {});
         let out = host.frame();
+        self.clipboard.flush_core(host.runtime_mut().core_mut());
         if out.drew && !self.ready_notified {
             self.ready_notified = true;
             self.handle.set_ready(true);
