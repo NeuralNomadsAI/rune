@@ -412,6 +412,7 @@ impl Measurement<'_> {
             safe_area: this.safe_area,
             keyboard_inset: this.keyboard_inset,
             display_features: this.display_features.clone(),
+            popup_fallback_open: this.popup_fallback_open,
             layout: this.layout_seen.clone(),
             layout_reads: Default::default(),
             provided: None,
