@@ -1,6 +1,7 @@
 //! iOS clipboard backend: plain text on `UIPasteboard.generalPasteboard`. HTML, images and files
 //! are not written or read. A secret stays on this device (no Universal Clipboard) and iOS
-//! removes it when its time is up, even while the app is suspended.
+//! removes it when its time is up, even while the app is suspended; removed that way before
+//! Rune's own clear runs, its `SecretCopy` reports `Replaced`.
 #![allow(unsafe_code)]
 
 use super::*;
