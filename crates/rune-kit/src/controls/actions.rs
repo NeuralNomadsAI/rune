@@ -550,12 +550,19 @@ impl IconButton {
         if let Some(t) = tip {
             e = e.help(t);
         }
-        let mut glyph_el = icon(self.icon, glyph).key("icon").color(ink).a11y_hidden();
         // Hovering a ghost button lights its icon under the hover fill: a toggle's in the accent,
-        // any other's at full strength.
-        if enabled && matches!(self.variant, IconButtonVariant::Ghost | IconButtonVariant::GhostMuted) {
-            let toggle = self.pressed.is_some() || self.expanded.is_some();
-            glyph_el = glyph_el.group_color(if toggle { k.c.icon_accent } else { k.c.icon_base });
+        // any other's at full strength. Only a button with a hover fill of its own lights it; the
+        // icon of one without would follow its row's hover instead.
+        let lit = (enabled
+            && s.hover.a > 0.0
+            && matches!(self.variant, IconButtonVariant::Ghost | IconButtonVariant::GhostMuted))
+        .then(|| if self.pressed.is_some() || self.expanded.is_some() { k.c.icon_accent } else { k.c.icon_base });
+        let mut glyph_el = icon(self.icon, glyph)
+            .key("icon")
+            .color(if self.state == State::Hover { lit.unwrap_or(ink) } else { ink })
+            .a11y_hidden();
+        if let Some(lit) = lit {
+            glyph_el = glyph_el.group_color(lit);
         }
         e = paint(k, e, s, self.state, true).child(glyph_el);
         e = k.disabled_dim_alpha(e, self.state == State::Disabled, disabled_alpha);
