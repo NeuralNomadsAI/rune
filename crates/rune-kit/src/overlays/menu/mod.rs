@@ -153,6 +153,8 @@ pub struct Menu {
     look: Look,
     /// Keys given to separators, by entry index; the rest are keyed `sep{index}`.
     sep_keys: Vec<(usize, String)>,
+    /// Element keyed here bounds where the open menu may go (`El::anchored_in`).
+    boundary: Option<String>,
 }
 
 /// A menu's own padding, separator spacing, inner border and backdrop; `None` keeps the theme's.
@@ -192,6 +194,7 @@ impl Menu {
             secondary_repost: None,
             look: Look::default(),
             sep_keys: Vec::new(),
+            boundary: None,
         }
     }
     /// Accessible name for the open menu (`role="menu"`, ARIA `aria-label`), matching
@@ -331,6 +334,13 @@ impl Menu {
     /// A context menu: open at a window point (where the secondary press landed).
     pub fn at(mut self, x: f32, y: f32) -> Self {
         self.at = Some((x, y));
+        self
+    }
+    /// Keeps the open menu inside the element keyed `key` (intersected with the window) when it
+    /// flips, clamps and fits, for example the part of a phone screen the system bars and the
+    /// keyboard leave free. Without that element the window bounds it.
+    pub fn boundary(mut self, key: impl Into<String>) -> Self {
+        self.boundary = Some(key.into());
         self
     }
     /// Presses outside and Escape close the menu. While open it holds keyboard focus.
@@ -526,9 +536,63 @@ impl Menu {
         });
         let return_to = self.focus_return.take().unwrap_or(anchor_key);
         let wheel_outside = self.modal_wheel_outside;
+        let boundary = self.boundary.take();
         let surface = self.surface(k, &tree, &mut subs).focus_return(return_to);
         push_anchored_modal(k, layer, dismiss, surface, &key, placement, gutter, wheel_outside);
+        if let Some(boundary) = boundary
+            && let Some(surface) = layer.pop()
+        {
+            layer.push(surface.anchored_in(boundary));
+        }
         layer.extend(subs);
         trigger
+    }
+}
+
+#[cfg(test)]
+mod boundary_tests {
+    use super::{Menu, MenuItem};
+    use crate::{Kit, root};
+    use rune::{App, AppSpec, Cx, El, Env, el};
+
+    thread_local! {
+        static BOUNDED: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    }
+
+    fn view(_: &(), cx: &mut Cx<()>) -> El {
+        let k = Kit::neutral(cx.system_dark());
+        let mut layer = Vec::new();
+        let mut menu = Menu::new("m").open(true).at(20.0, 150.0);
+        if BOUNDED.with(std::cell::Cell::get) {
+            menu = menu.boundary("free");
+        }
+        for i in 0..6 {
+            menu = menu.item(MenuItem::new(format!("Item {i}")).key(format!("m-item-{i}")));
+        }
+        let _ = menu.build(&k, &mut layer);
+        let body = el().key("body").w_full().h_full().child(el().key("free").w_full().h(180.0));
+        root(body, layer)
+    }
+
+    fn menu_bottom(bounded: bool) -> f32 {
+        BOUNDED.with(|b| b.set(bounded));
+        let mut rt = App::new(AppSpec::new("menu-boundary", (300.0, 300.0), || (), view))
+            .headless_runtime((300.0, 300.0), Env::new(true, 1.0));
+        for _ in 0..3 {
+            rt.frame(0.0);
+        }
+        let surface = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.role == "menu")
+            .expect("open menu");
+        let [_, y, _, h] = surface.rect;
+        y + h
+    }
+
+    #[test]
+    fn an_open_menu_stays_inside_its_boundary() {
+        assert!(menu_bottom(false) > 180.5, "the unbounded menu reaches below the free area");
+        assert!(menu_bottom(true) <= 180.5, "the bounded menu stays in the free area");
     }
 }
