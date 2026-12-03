@@ -323,7 +323,7 @@ fn build_macos_url(url: &str) -> Option<objc2::rc::Retained<objc2_foundation::NS
 
 /// Percent-encodes non-ASCII bytes everywhere but an http(s) link's host, which Foundation
 /// IDNA-encodes. Only the host is left for it to fix, so it leaves existing `%XX` escapes alone.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "ios", test))]
 fn encode_outside_host(url: &str) -> std::borrow::Cow<'_, str> {
     if url.is_ascii() { return std::borrow::Cow::Borrowed(url); }
     let host = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")).map(|after| {
@@ -371,7 +371,31 @@ fn open(url: &str) -> Result<(), OpenUrlError> {
     crate::platform::android::open_url(url).map_err(OpenUrlError::Failed)
 }
 
-#[cfg(not(any(target_arch = "wasm32", target_os = "macos", target_os = "windows", target_os = "android", all(unix, not(any(target_os = "ios", target_os = "android"))))))]
+/// iOS hands the link to `UIApplication`, which opens it asynchronously: success means it was
+/// handed over, as on Linux.
+#[cfg(target_os = "ios")]
+#[allow(unsafe_code)]
+fn open(url: &str) -> Result<(), OpenUrlError> {
+    use objc2::{msg_send, rc::autoreleasepool, runtime::{AnyClass, AnyObject, Bool}};
+    let class = |name: &std::ffi::CStr| AnyClass::get(name).ok_or_else(|| OpenUrlError::Failed("UIKit unavailable".into()));
+    let (url_class, app_class, dictionary_class) = (class(c"NSURL")?, class(c"UIApplication")?, class(c"NSDictionary")?);
+    // SAFETY: `UIApplication.sharedApplication` lives for the process and opens links on the main
+    // thread, where handlers run; the NSURL and the empty options dictionary are autoreleased
+    // objects used inside this pool, and a null completion handler is allowed.
+    autoreleasepool(|_| unsafe {
+        let text = objc2_foundation::NSString::from_str(&encode_outside_host(url));
+        let link: *mut AnyObject = msg_send![url_class, URLWithString: &*text];
+        if link.is_null() { return Err(OpenUrlError::Invalid); }
+        let app: *mut AnyObject = msg_send![app_class, sharedApplication];
+        if app.is_null() { return Err(OpenUrlError::Failed("UIApplication unavailable".into())); }
+        let options: *mut AnyObject = msg_send![dictionary_class, dictionary];
+        let done: Option<&block2::Block<dyn Fn(Bool)>> = None;
+        let _: () = msg_send![app, openURL: link, options: options, completionHandler: done];
+        Ok(())
+    })
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "macos", target_os = "windows", target_os = "android", target_os = "ios", all(unix, not(any(target_os = "ios", target_os = "android"))))))]
 fn open(_: &str) -> Result<(), OpenUrlError> { Err(OpenUrlError::Failed("this platform can't open links".into())) }
 
 #[cfg(test)]
