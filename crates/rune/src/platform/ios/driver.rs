@@ -276,6 +276,9 @@ impl<S: 'static> IosApp for BoxedApp<S> {
             rt.set_window_key(Some(self.handle.key()));
             rt.set_live_visible(true);
             rt.window_focus(true);
+            // The RuneView claims file dialogs after each frame and presents them with
+            // UIDocumentPickerViewController (`files`); a bare LayerHost has no view to do so.
+            rt.core_mut().host.file_dialogs = true;
         }
         self.host = Some(host);
         self.shared.set_visible(true);
