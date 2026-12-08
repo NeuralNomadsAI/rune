@@ -610,6 +610,7 @@ impl RuntimeCore {
             keyboard_inset: 0.0,
             keyboard_cues: false,
             display_features: None,
+            popup_fallback_open: self.host.popup_fallback.is_active(),
             maximized: self.host.maximized,
             full_screen: self.host.full_screen,
             keep_awake: self.host.keep_awake,
