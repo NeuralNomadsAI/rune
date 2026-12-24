@@ -188,3 +188,23 @@ fn mask_tail_bits_and_rev_iter_handle_short_bitsets() {
     let got_full: Vec<usize> = AliveBitsRevIter::new(&full_bits, 70).collect();
     assert_eq!(got_full, vec![67, 10, 2], "reverse bitset iter must still mask tail word");
 }
+
+#[test]
+fn preorder_comparison_stays_total_with_a_detached_exiting_root() {
+    use crate::runtime::input::focus::cmp_preorder;
+    let mut tree = TreeState::new();
+    let (mut undo, mut delta) = (CommitUndo::default(), CommitDelta::default());
+    for s in [0, 5, 10] {
+        tree.insert_slot(s, bare_node(100 + s as u64), None, &mut undo, &mut delta);
+    }
+    // Document order 10, 5: slot 5 was recycled for a later sibling.
+    tree.attach_child_tail(0, 10, &mut undo, &mut delta);
+    tree.attach_child_tail(0, 5, &mut undo, &mut delta);
+    tree.set_root_slot(Some(0));
+    tree.reinsert_exiting_slot(7, bare_node(107), None, [0.0; 2], &mut delta);
+    tree.mark_topo_synced();
+    assert!(cmp_preorder(&tree, 10, 5).is_lt());
+    assert!(cmp_preorder(&tree, 5, 7).is_lt());
+    assert!(cmp_preorder(&tree, 10, 7).is_lt());
+    assert!(cmp_preorder(&tree, 7, 10).is_gt());
+}

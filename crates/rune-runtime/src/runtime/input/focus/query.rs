@@ -23,7 +23,7 @@ pub(crate) fn resolve_modals_by_host_indexed(tree: &types::TreeState, modals: &[
             by_host.push((h, m));
         }
     }
-    rune_core::sort::small_sort_unstable_by(&mut by_host, |a, b| a.0 < b.0);
+    rune_core::sort::small_sort_unstable_by(&mut by_host, |a, b| cmp_preorder(tree, a.0, b.0).is_lt());
     by_host
 }
 

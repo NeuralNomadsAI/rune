@@ -140,7 +140,8 @@ pub(crate) fn tab_order_rank(tree: &types::TreeState, i: usize) -> i32 {
 }
 
 /// Compares two live slots `a` and `b` in exact `SlotTopo` DFS pre-order, falling back to
-/// `a.cmp(&b)` when topology is unsynced or either slot does not reach `tree.root_slot()`.
+/// `a.cmp(&b)` when topology is unsynced. Slots that do not reach `tree.root_slot()` (detached exits)
+/// come last, so the order stays total.
 #[inline]
 pub(crate) fn cmp_preorder(tree: &types::TreeState, a: usize, b: usize) -> std::cmp::Ordering {
     if a == b {
@@ -191,10 +192,12 @@ fn cmp_preorder_deep(tree: &types::TreeState, root: usize, a: usize, b: usize) -
         }
         None
     };
-    let (Some(pa), Some(pb)) = (collect(a), collect(b)) else {
-        return a.cmp(&b);
-    };
-    cmp_preorder_paths(tree, &pa, &pb, a, b)
+    match (collect(a), collect(b)) {
+        (Some(pa), Some(pb)) => cmp_preorder_paths(tree, &pa, &pb, a, b),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => a.cmp(&b),
+    }
 }
 
 #[inline]

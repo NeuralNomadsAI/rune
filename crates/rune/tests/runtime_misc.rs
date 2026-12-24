@@ -83,6 +83,8 @@ pub mod runtime {
         mod index_tests;
         #[path = "anchor_order_tests.rs"]
         mod order_tests;
+        #[path = "recycled_slot_stacking_tests.rs"]
+        mod recycled_slot_stacking_tests;
         #[path = "anchor_placement_tests.rs"]
         mod placement_tests;
         #[path = "anchor_rect_tests.rs"]

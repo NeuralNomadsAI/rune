@@ -216,10 +216,12 @@ impl RuntimeCore {
                 && layer_scope.is_none_or(|l| self.node_inside_layer(i, l))
         };
         let order = self.paint.layer_paint_order();
-        let order_pos = |i: usize| -> usize {
-            if order.is_empty() { i } else { order.iter().position(|&idx| idx as usize == i).unwrap_or(i) }
+        let order_pos = |i: usize| order.iter().position(|&idx| idx as usize == i);
+        let above = |a: usize, b: usize| match (order_pos(a), order_pos(b)) {
+            (Some(a), Some(b)) => a > b,
+            _ => super::cmp_preorder(&self.tree, a, b).is_gt(),
         };
-        let mut best: Option<(usize, i32, bool, Option<usize>)> = None;
+        let mut best: Option<(usize, i32, bool)> = None;
         let mut consider = |i: usize| {
             if !ok(i) || self.tree.node(i).handlers.get().and_then(|h| h.on_escape.as_ref()).is_none() {
                 return;
@@ -227,13 +229,8 @@ impl RuntimeCore {
             let explicit = crate::runtime::commit::portal::effective_escape_band(&self.tree, i);
             let rank = explicit.unwrap_or(crate::EscapeBand::DEFAULT).rank();
             match best {
-                Some((bi, br, be, bpos)) if rank == br => {
-                    let bp = bpos.unwrap_or_else(|| order_pos(bi));
-                    let pos = order_pos(i);
-                    best = Some(if pos > bp { (i, rank, explicit.is_some(), Some(pos)) } else { (bi, br, be, Some(bp)) });
-                }
-                Some((_, br, _, _)) if rank < br => {}
-                _ => best = Some((i, rank, explicit.is_some(), None)),
+                Some((bi, br, _)) if rank < br || (rank == br && !above(i, bi)) => {}
+                _ => best = Some((i, rank, explicit.is_some())),
             }
         };
         match self.tree.fresh_input_indices() {
@@ -248,7 +245,7 @@ impl RuntimeCore {
                 }
             }
         }
-        let Some((i, surface_rank, surface_explicit, _)) = best else { return false };
+        let Some((i, surface_rank, surface_explicit)) = best else { return false };
         if surface_explicit
             && let Some(modal_idx) = self.escape_modal()
             && let Some(modal_band) = crate::runtime::commit::portal::effective_escape_band(&self.tree, modal_idx)
