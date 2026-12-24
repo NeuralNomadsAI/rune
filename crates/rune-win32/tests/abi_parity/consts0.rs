@@ -494,6 +494,7 @@ fn consts0() {
     check_val!(Win32::UI::Accessibility::UiaRootObjectId);
     check_val!(Win32::UI::Accessibility::WindowInteractionState_ReadyForUserInteraction);
     check_val!(Win32::UI::Controls::HOVER_DEFAULT);
+    check_val!(Win32::UI::Controls::POINTER_DEVICE_TYPE_TOUCH);
     check_ptr_const!(Win32::UI::Controls::TD_ERROR_ICON);
     check_ptr_const!(Win32::UI::Controls::TD_INFORMATION_ICON);
     check_ptr_const!(Win32::UI::Controls::TD_WARNING_ICON);

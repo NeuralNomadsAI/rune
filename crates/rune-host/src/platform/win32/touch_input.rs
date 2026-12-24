@@ -14,6 +14,8 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rune_win32::Win32::Foundation::HWND;
+use rune_win32::Win32::UI::Controls::{POINTER_DEVICE_INFO, POINTER_DEVICE_TYPE_TOUCH};
+use rune_win32::Win32::UI::Input::Pointer::GetPointerDevices;
 use rune_win32::Win32::UI::WindowsAndMessaging::{
     GetMessageExtraInfo, GetSystemMetrics, NID_EXTERNAL_TOUCH, NID_INTEGRATED_TOUCH, NID_READY,
     POINTER_INPUT_TYPE, SM_CONVERTIBLESLATEMODE, SM_DIGITIZER, SM_MAXIMUMTOUCHES, SM_MOUSEPRESENT,
@@ -60,9 +62,41 @@ static TABLET_SETTING_GEN: AtomicU64 = AtomicU64::new(0);
     }
 }
 
-/// Whether the live Windows host is currently in a touch-first tablet posture.
+/// Whether every touch device is one Windows created for injected input: `VIRTUAL_DIGITIZER` for
+/// `InitializeTouchInjection`, `Microsoft HID RID` for `CreateSyntheticPointerDevice`.
+#[doc(hidden)] pub fn only_injected_touch(products: &[String]) -> bool {
+    const INJECTED: [&str; 2] = [r"\??\VIRTUAL_DIGITIZER", r"\??\Microsoft HID RID\"];
+    !products.is_empty()
+        && products.iter().all(|product| INJECTED.iter().any(|name| product.starts_with(name)))
+}
+
+/// Product strings of the attached touch devices, empty when they cannot be read.
+fn touch_device_products() -> Vec<String> {
+    let mut count = 0;
+    // SAFETY: a null array only asks for the device count.
+    if unsafe { GetPointerDevices(&mut count, std::ptr::null_mut()) } == 0 {
+        return Vec::new();
+    }
+    let mut devices = vec![POINTER_DEVICE_INFO::default(); count as usize];
+    // SAFETY: `devices` has room for the `count` entries the call may write.
+    if unsafe { GetPointerDevices(&mut count, devices.as_mut_ptr()) } == 0 {
+        return Vec::new();
+    }
+    devices
+        .iter()
+        .filter(|device| device.pointerDeviceType == POINTER_DEVICE_TYPE_TOUCH)
+        .map(|device| {
+            let name = &device.productString;
+            let end = name.iter().position(|&unit| unit == 0).unwrap_or(name.len());
+            String::from_utf16_lossy(&name[..end])
+        })
+        .collect()
+}
+
+/// Whether the live Windows host is currently in a touch-first tablet posture. The metrics count
+/// injected touch devices (remote desktop, streaming) as hardware, so those are ruled out here.
 #[doc(hidden)] pub fn system_tablet_mode() -> bool {
-    is_tablet_posture(read_system_metrics())
+    is_tablet_posture(read_system_metrics()) && !only_injected_touch(&touch_device_products())
 }
 
 /// Current `WM_SETTINGCHANGE` generation for tablet/slate-mode transitions.

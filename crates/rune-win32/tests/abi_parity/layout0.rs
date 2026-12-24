@@ -768,6 +768,10 @@ fn layout0() {
     check_layout!(Win32::UI::Accessibility::WindowVisualState);
     check_layout!(Win32::UI::Accessibility::WINEVENTPROC);
     check_layout!(Win32::UI::Controls::PFTASKDIALOGCALLBACK);
+    check_layout!(Win32::UI::Controls::POINTER_DEVICE_INFO);
+    check_offsets!(Win32::UI::Controls::POINTER_DEVICE_INFO => displayOrientation, device, pointerDeviceType, monitor, startingCursorId, maxActiveContacts, productString);
+    check_default::<rune_win32::Win32::UI::Controls::POINTER_DEVICE_INFO>();
+    check_layout!(Win32::UI::Controls::POINTER_DEVICE_TYPE);
     check_layout!(Win32::UI::Controls::TASKDIALOG_BUTTON);
     check_offsets!(Win32::UI::Controls::TASKDIALOG_BUTTON => nButtonID, pszButtonText);
     check_default::<rune_win32::Win32::UI::Controls::TASKDIALOG_BUTTON>();

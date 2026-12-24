@@ -1,5 +1,9 @@
 //! Bindings extracted from `windows-sys` 0.61.2.
 
+crate::link::link!("user32.dll" "system" {
+    pub fn GetPointerDevices(devicecount: *mut u32, pointerdevices: *mut crate::Win32::UI::Controls::POINTER_DEVICE_INFO) -> crate::core::BOOL;
+});
+
 pub type POINTER_BUTTON_CHANGE_TYPE = i32;
 pub type POINTER_FLAGS = u32;
 

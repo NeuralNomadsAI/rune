@@ -9,10 +9,12 @@ crate::link::link!("uxtheme.dll" "system" {
 });
 
 pub type PFTASKDIALOGCALLBACK = Option<unsafe extern "system" fn(hwnd: crate::Win32::Foundation::HWND, msg: u32, wparam: crate::Win32::Foundation::WPARAM, lparam: crate::Win32::Foundation::LPARAM, lprefdata: isize) -> crate::core::HRESULT>;
+pub type POINTER_DEVICE_TYPE = i32;
 pub type TASKDIALOG_COMMON_BUTTON_FLAGS = i32;
 pub type TASKDIALOG_FLAGS = i32;
 
 pub const HOVER_DEFAULT: u32 = 4294967295u32;
+pub const POINTER_DEVICE_TYPE_TOUCH: POINTER_DEVICE_TYPE = 3i32;
 pub const TD_ERROR_ICON: crate::core::PCWSTR = 65534u16 as _;
 pub const TD_INFORMATION_ICON: crate::core::PCWSTR = 65533u16 as _;
 pub const TD_WARNING_ICON: crate::core::PCWSTR = 65535u16 as _;
@@ -20,6 +22,24 @@ pub const TDCBF_OK_BUTTON: TASKDIALOG_COMMON_BUTTON_FLAGS = 1i32;
 pub const TDF_ALLOW_DIALOG_CANCELLATION: TASKDIALOG_FLAGS = 8i32;
 pub const TDF_POSITION_RELATIVE_TO_WINDOW: TASKDIALOG_FLAGS = 4096i32;
 pub const WM_MOUSELEAVE: u32 = 675u32;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct POINTER_DEVICE_INFO {
+    pub displayOrientation: u32,
+    pub device: crate::Win32::Foundation::HANDLE,
+    pub pointerDeviceType: POINTER_DEVICE_TYPE,
+    pub monitor: crate::Win32::Graphics::Gdi::HMONITOR,
+    pub startingCursorId: u32,
+    pub maxActiveContacts: u16,
+    pub productString: [u16; 520],
+}
+
+impl Default for POINTER_DEVICE_INFO {
+    fn default() -> Self {
+        unsafe { ::core::mem::zeroed() }
+    }
+}
 
 #[repr(C, packed(1))]
 #[derive(Clone, Copy)]

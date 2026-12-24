@@ -16,7 +16,7 @@ use super::{
     PEN_MASK_TILT_X, PEN_MASK_TILT_Y, PromotedSource, RawPenInfo, RawTouchInfo,
     SystemTouchMetrics, TOUCH_MASK_CONTACTAREA, TOUCH_MASK_PRESSURE, classify_extra_info,
     current_touch_telemetry, has_touch_digitizer, is_tablet_posture, is_tablet_setting_change_area,
-    pen_info_to_telemetry, touch_info_to_telemetry,
+    only_injected_touch, pen_info_to_telemetry, touch_info_to_telemetry,
 };
 use crate::runtime::PrimaryPointer;
 use crate::{Cx, El, Env, Runtime, col, el, text};
@@ -89,6 +89,17 @@ fn system_touch_metrics_classify_digitizer_and_tablet_posture() {
     };
     assert!(has_touch_digitizer(touch_only_kiosk));
     assert!(is_tablet_posture(touch_only_kiosk));
+}
+
+#[test]
+fn injected_touch_devices_are_not_touch_hardware() {
+    let legacy = r"\??\VIRTUAL_DIGITIZER".to_string();
+    let synthetic = r"\??\Microsoft HID RID\000D_0004\0".to_string();
+    let hardware = "HID-compliant touch screen".to_string();
+    assert!(only_injected_touch(&[legacy.clone(), synthetic.clone()]));
+    assert!(!only_injected_touch(&[legacy, synthetic, hardware]));
+    assert!(!only_injected_touch(&[String::new()]), "unnamed hardware stays hardware");
+    assert!(!only_injected_touch(&[]), "an unreadable list keeps the metrics' answer");
 }
 
 #[test]
