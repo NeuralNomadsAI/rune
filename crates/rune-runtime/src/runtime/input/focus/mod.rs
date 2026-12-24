@@ -694,6 +694,12 @@ impl ModalScope {
                 }
             }
         }
+        // Without a layer order, modals stack in document order; recycled `SlotId`s do not follow it.
+        if all.len() >= 2 && paint_order.is_empty() {
+            let mut slots: Vec<usize> = all.iter().map(|&(i, _)| i).collect();
+            slots.sort_by(|&a, &b| cmp_preorder(tree, a, b));
+            paint_ranks.extend(slots.into_iter().enumerate().map(|(rank, i)| (i, rank)));
+        }
         let paint_pos = |idx: usize| -> usize {
             paint_ranks.get(&idx).copied().filter(|&pos| pos != usize::MAX).unwrap_or(idx)
         };

@@ -209,6 +209,12 @@ impl PaintState {
         }
         rune_core::sort::sort_u32(&mut self.order_lifted);
         self.order_lifted.dedup();
+        // Lifted subtrees stack in document order; recycled `SlotId`s do not follow it.
+        if self.order_lifted.len() > 1 {
+            self.order_lifted.sort_by(|&a, &b| {
+                crate::runtime::input::focus::cmp_preorder(tree, a as usize, b as usize)
+            });
+        }
         self.lifted_anchors.clear();
         self.order_lifted_pos.clear();
         if !self.order_lifted.is_empty() || tree.has_above || tree.has_portal {
