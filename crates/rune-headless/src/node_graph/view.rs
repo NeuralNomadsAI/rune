@@ -23,7 +23,7 @@ use super::ports::{
 use super::state::NodeGraphState;
 use super::types::{
     ConnectionRequest, DEFAULT_NUDGE_STEP, GraphEdge, GraphEdgeId, GraphNode, GraphNodeId,
-    GridStyle, NodeGraphChange, NodeRenderCtx, PortSpec,
+    GridStyle, MarqueeAction, NodeGraphChange, NodeRenderCtx, PortSpec,
 };
 use crate::Lens;
 use crate::zoom_pan::{DEFAULT_MAX_SCALE, DEFAULT_MIN_SCALE, WheelMode};
@@ -71,6 +71,7 @@ pub struct ErasedNodeGraph {
     focusable_edges: bool,
     nudge_step: f32,
     wheel_mode: Option<WheelMode>,
+    marquee_action: MarqueeAction,
     node_view: Option<NodeViewFn>,
     edge_label_view: Option<EdgeLabelViewFn>,
     port_style_for: Option<PortStyleFn>,
@@ -86,6 +87,7 @@ pub(super) struct SharedCtx {
     pub graph_key: String,
     pub lens: Lens<NodeGraphState>,
     pub wheel_mode: Option<WheelMode>,
+    pub marquee_action: MarqueeAction,
     pub validator: Option<NodeGraphConnectionValidator>,
     pub reparent_validator: Option<NodeGraphReparentValidator>,
     pub on_change: Option<NodeGraphChangeHandler>,
@@ -155,6 +157,7 @@ impl ErasedNodeGraph {
             focusable_edges: false,
             nudge_step: DEFAULT_NUDGE_STEP,
             wheel_mode: None,
+            marquee_action: MarqueeAction::Select,
             node_view: None,
             edge_label_view: None,
             port_style_for: None,
@@ -314,6 +317,13 @@ impl ErasedNodeGraph {
     /// [`NodeGraphState::wheel_mode`], which defaults to [`WheelMode::Pan`]).
     pub fn wheel_mode(mut self, mode: WheelMode) -> Self {
         self.wheel_mode = Some(mode);
+        self
+    }
+
+    /// Chooses whether `Shift` + drag selects nodes ([`MarqueeAction::Select`], default) or zooms
+    /// the camera to the dragged rectangle ([`MarqueeAction::Zoom`]).
+    pub fn marquee_action(mut self, action: MarqueeAction) -> Self {
+        self.marquee_action = action;
         self
     }
 
@@ -509,6 +519,7 @@ impl ErasedNodeGraph {
             graph_key: self.key.clone(),
             lens: self.lens,
             wheel_mode: self.wheel_mode,
+            marquee_action: self.marquee_action,
             validator: self.validator,
             reparent_validator: self.reparent_validator,
             on_change: self.on_change,
@@ -666,7 +677,9 @@ impl ErasedNodeGraph {
             NodeGraphPhase::Connecting { valid: false, target: Some(_), .. } => Cursor::NotAllowed,
             NodeGraphPhase::Connecting { .. }
             | NodeGraphPhase::KeyboardConnecting { .. }
-            | NodeGraphPhase::Marquee { .. } => Cursor::Crosshair,
+            | NodeGraphPhase::Marquee { .. }
+            | NodeGraphPhase::BoxZoom { .. } => Cursor::Crosshair,
+            _ if state.box_zoom_mode() => Cursor::Crosshair,
             _ if state.hovered_edge().is_some() => Cursor::Pointer,
             _ => Cursor::Grab,
         };
@@ -687,7 +700,7 @@ impl ErasedNodeGraph {
             edges: state.edges().len(),
             wheel_mode: effective_wheel_mode,
             read_only: self.read_only,
-            box_zoom: false,
+            box_zoom: self.marquee_action == MarqueeAction::Zoom || state.box_zoom_mode(),
         });
 
         el().key(self.key.clone())
@@ -711,19 +724,38 @@ impl ErasedNodeGraph {
                         Phase::Down => {
                             tx.focus(bg_drag.graph_key.clone(), false);
                             let world = graph.screen_to_world([d.start_x, d.start_y]);
-                            NodeGraphEvent::BgDown {
-                                view: graph.camera().view(),
-                                world,
-                                marquee: mods.shift,
-                                additive: mods.cmd || mods.ctrl,
+                            if graph.box_zoom_mode()
+                                || (mods.shift && bg_drag.marquee_action == MarqueeAction::Zoom)
+                            {
+                                NodeGraphEvent::BoxZoomDown { world }
+                            } else {
+                                NodeGraphEvent::BgDown {
+                                    view: graph.camera().view(),
+                                    world,
+                                    marquee: mods.shift,
+                                    additive: mods.cmd || mods.ctrl,
+                                }
                             }
                         }
                         Phase::Move => {
                             let world =
                                 graph.screen_to_world([d.start_x + d.dx, d.start_y + d.dy]);
-                            NodeGraphEvent::BgMove {
-                                travel: [d.dx, d.dy],
-                                world,
+                            if matches!(graph.phase(), NodeGraphPhase::BoxZoom { .. }) {
+                                NodeGraphEvent::BoxZoomMove { world }
+                            } else {
+                                NodeGraphEvent::BgMove {
+                                    travel: [d.dx, d.dy],
+                                    world,
+                                }
+                            }
+                        }
+                        Phase::Up
+                            if matches!(graph.phase(), NodeGraphPhase::BoxZoom { .. }) =>
+                        {
+                            if d.cancelled() {
+                                NodeGraphEvent::BoxZoomCancel
+                            } else {
+                                NodeGraphEvent::BoxZoomUp
                             }
                         }
                         Phase::Up if d.cancelled() => NodeGraphEvent::BgCancel,

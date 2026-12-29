@@ -772,7 +772,8 @@ impl NodeGraphState {
                     OverlayPreview::None
                 }
             }
-            (NodeGraphPhase::Marquee { start_world, current_world, .. }, _) => {
+            (NodeGraphPhase::Marquee { start_world, current_world, .. }, _)
+            | (NodeGraphPhase::BoxZoom { start_world, current_world }, _) => {
                 OverlayPreview::Marquee {
                     world_rect: normalize_rect(*start_world, *current_world),
                 }

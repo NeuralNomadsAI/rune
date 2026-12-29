@@ -627,3 +627,46 @@ fn kit_node_graph_labels_override_a11y_copy() {
         "étape"
     );
 }
+
+#[test]
+fn kit_node_graph_marquee_zoom_and_box_zoom_mode() {
+    struct App {
+        graph: NodeGraphState,
+    }
+
+    fn view(s: &App, _: &mut Cx<App>) -> El {
+        let kit = Kit::neutral(true);
+        col().size(800.0, 600.0).child(
+            NodeGraph::new(|a: &mut App| &mut a.graph)
+                .key("kit-bz")
+                .read_only(true)
+                .show_ports(false)
+                .marquee_action(MarqueeAction::Zoom)
+                .build(&s.graph, [800.0, 600.0], &kit),
+        )
+    }
+
+    let mut graph = NodeGraphState::new();
+    graph.add_node(GraphNode::new("a", "Alpha", [0.0, 0.0]).size(120.0, 60.0));
+    graph.add_node(GraphNode::new("b", "Beta", [600.0, 400.0]).size(120.0, 60.0));
+    let mut rt = Runtime::new(App { graph }, view, (800.0, 600.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+
+    let desc = find_a11y(&rt.accessibility_json(), "kit-bz").unwrap()["description"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(desc.contains("zoom to area"), "unexpected canvas desc: {desc}");
+
+    let before = rt.state.graph.scale();
+    rt.update(|s, _| s.graph.set_box_zoom_mode(true));
+    rt.frame(1.0 / 60.0);
+    rt.pointer_down(120.0, 120.0);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(320.0, 280.0);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(320.0, 280.0);
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.graph.box_zoom_mode());
+    assert!(rt.state.graph.scale() > before);
+}

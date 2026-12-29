@@ -11,8 +11,8 @@ use super::super::look::{NodeGraphLook, PortRenderCtx, PortShape, PortStyle};
 use super::super::navigation::ArrowKeys;
 use super::super::state::NodeGraphState;
 use super::super::types::{
-    ConnectionRequest, GraphEdge, GraphEdgeId, GraphNode, GraphNodeId, GridStyle, NodeGraphChange,
-    NodeRenderCtx, PortSpec,
+    ConnectionRequest, GraphEdge, GraphEdgeId, GraphNode, GraphNodeId, GridStyle, MarqueeAction,
+    NodeGraphChange, NodeRenderCtx, PortSpec,
 };
 use super::ErasedNodeGraph;
 use crate::pin_lens;
@@ -73,6 +73,7 @@ impl<S: 'static> NodeGraph<S> {
         (port_shape(shape: PortShape))
         (port_style_for(f: impl Fn(&GraphNode, &PortSpec) -> PortStyle + 'static))
         (wheel_mode(mode: WheelMode))
+        (marquee_action(action: MarqueeAction))
         (arrow_keys(policy: ArrowKeys))
         (node_view(render: impl Fn(&GraphNode, NodeRenderCtx) -> El + 'static))
         (edge_label_view(render: impl Fn(&GraphEdge, EdgeLabelCtx) -> El + 'static))

@@ -340,6 +340,22 @@ impl NodeGraphState {
         }
     }
 
+    /// Fits and centers the camera around `world_rect` (`[x, y, width, height]`), allowing zoom
+    /// above `1.0` up to `max_scale` and below down to `min_scale`.
+    pub fn zoom_to_rect(&mut self, world_rect: [f32; 4], tx: &mut Tx) -> bool {
+        if !world_rect.iter().all(|v| v.is_finite())
+            || world_rect[2] <= 0.0
+            || world_rect[3] <= 0.0
+        {
+            return false;
+        }
+        let geom = ZoomPanGeom { grows: true, ..self.camera.geom() };
+        let (scale, pan) = geom.fit_rect_rotated(world_rect, self.camera.rotation());
+        self.camera.set_view(ZoomPanView::Held { scale, pan }, tx);
+        self.sync_live_shapes();
+        true
+    }
+
     /// Measures and records an unbounded camera geometry for `viewport`.
     pub fn measure_viewport(
         &self,

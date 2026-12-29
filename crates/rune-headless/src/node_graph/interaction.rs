@@ -689,11 +689,22 @@ impl NodeGraphState {
                     }
                     tx.instant();
                 }
+                NodeGraphEffect::BoxZoomCommit { world_rect } => {
+                    let scale = self.camera.scale().max(0.0);
+                    let screen_span = (world_rect[2] * scale).max(world_rect[3] * scale);
+                    if screen_span >= 8.0 {
+                        self.zoom_to_rect(world_rect, tx);
+                    }
+                    self.box_zoom_mode = false;
+                    tx.instant();
+                }
                 NodeGraphEffect::SyncOverlay => {
                     self.sync_overlay_shape();
                     if matches!(
                         self.phase,
-                        NodeGraphPhase::Connecting { .. } | NodeGraphPhase::Marquee { .. }
+                        NodeGraphPhase::Connecting { .. }
+                            | NodeGraphPhase::Marquee { .. }
+                            | NodeGraphPhase::BoxZoom { .. }
                     ) {
                         tx.live_only();
                     } else if matches!(self.phase, NodeGraphPhase::DraggingNodes { moved: true, .. }) {

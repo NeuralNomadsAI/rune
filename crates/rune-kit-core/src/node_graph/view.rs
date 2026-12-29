@@ -5,8 +5,8 @@
 use rune::{El, Tx};
 use rune_headless::node_graph::{
     ArrowKeys, ConnectionRequest, GraphEdgeId, GraphNode, GraphNodeId, GridStyle,
-    HeadlessNodeGraph, NodeGraphChange, NodeGraphLabel, NodeGraphLabelsFn, NodeGraphLook,
-    NodeGraphState, NodeRenderCtx, PortRenderCtx, PortShape, PortSpec, PortStyle,
+    HeadlessNodeGraph, MarqueeAction, NodeGraphChange, NodeGraphLabel, NodeGraphLabelsFn,
+    NodeGraphLook, NodeGraphState, NodeRenderCtx, PortRenderCtx, PortShape, PortSpec, PortStyle,
 };
 
 use super::cards::{
@@ -201,6 +201,13 @@ impl<S: 'static> NodeGraph<S> {
     /// [`NodeGraphState::wheel_mode`], which defaults to [`WheelMode::Pan`]).
     pub fn wheel_mode(mut self, mode: WheelMode) -> Self {
         self.inner = self.inner.wheel_mode(mode);
+        self
+    }
+
+    /// Chooses whether `Shift` + drag selects nodes ([`MarqueeAction::Select`], default) or zooms
+    /// the camera to the dragged rectangle ([`MarqueeAction::Zoom`]).
+    pub fn marquee_action(mut self, action: MarqueeAction) -> Self {
+        self.inner = self.inner.marquee_action(action);
         self
     }
 

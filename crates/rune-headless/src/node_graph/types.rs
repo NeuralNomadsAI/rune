@@ -559,6 +559,16 @@ impl GraphEdge {
     }
 }
 
+/// Action performed by a `Shift` + drag rectangle gesture on a [`NodeGraph`](super::NodeGraph).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum MarqueeAction {
+    /// Selects nodes overlapping the dragged rectangle (default).
+    #[default]
+    Select,
+    /// Zooms the camera to fit the dragged rectangle.
+    Zoom,
+}
+
 /// Background grid pattern rendered inside the unbounded canvas viewport.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum GridStyle {

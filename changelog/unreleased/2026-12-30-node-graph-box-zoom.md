@@ -1,0 +1,1 @@
+- Added `NodeGraphState::zoom_to_rect`, `NodeGraphState::set_box_zoom_mode` / `box_zoom_mode`, `MarqueeAction::{Select, Zoom}`, and `.marquee_action(...)` so users can zoom to a drawn rectangle from either the background or read-only nodes (and exit one-shot box-zoom mode with `Escape`).

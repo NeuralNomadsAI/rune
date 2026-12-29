@@ -94,6 +94,7 @@ pub use types::GraphPortId;
 pub use types::GridStyle;
 pub use types::GroupLayout;
 pub use types::GroupPadding;
+pub use types::MarqueeAction;
 pub use types::NodeGraphChange;
 pub use types::NodeMove;
 pub use types::NodeRenderCtx;

@@ -236,6 +236,10 @@ impl SharedCtx {
                             graph.cancel_interaction(tx),
                             NodeGraphLabel::AnnounceCancelledInteraction,
                         ))
+                    } else if graph.box_zoom_mode() {
+                        graph.set_box_zoom_mode(false);
+                        tx.instant();
+                        return true;
                     } else if graph.clear_selection() {
                         Some((
                             vec![graph.selection_change()],

@@ -15,8 +15,8 @@ use super::machine::{NodeGraphEvent, NodeGraphPhase};
 use super::navigation::KeyTarget;
 use super::state::NodeGraphState;
 use super::types::{
-    GraphNode, GraphNodeId, GraphPortId, NodeGraphChange, NodeRenderCtx, PortDirection,
-    PortEndpoint, PortSide, PortSpec,
+    GraphNode, GraphNodeId, GraphPortId, MarqueeAction, NodeGraphChange, NodeRenderCtx,
+    PortDirection, PortEndpoint, PortSide, PortSpec,
 };
 use super::view::SharedCtx;
 use crate::zoom_pan::DRAG_THRESHOLD;
@@ -262,7 +262,10 @@ pub(super) fn build_node_el(
         10 + depth_bias
     };
     let can_drag = !shared.read_only && node.draggable;
-    let cursor = if matches!(state.phase(), NodeGraphPhase::Panning { moved: true, .. }) {
+    let cursor = if state.box_zoom_mode() || matches!(state.phase(), NodeGraphPhase::BoxZoom { .. })
+    {
+        Cursor::Crosshair
+    } else if matches!(state.phase(), NodeGraphPhase::Panning { moved: true, .. }) {
         Cursor::Grabbing
     } else if !can_drag {
         if node.selectable { Cursor::Pointer } else { Cursor::Default }
@@ -301,6 +304,68 @@ pub(super) fn build_node_el(
             let allow_live = drag_ctx.on_change.is_none();
             let mut changes = Vec::new();
             let mut should_activate = false;
+            match d.phase {
+                Phase::Down => {
+                    let start_box_zoom = {
+                        let graph = (drag_ctx.lens)(s.reborrow());
+                        graph.box_zoom_mode()
+                            || (!can_drag
+                                && mods.shift
+                                && drag_ctx.marquee_action == MarqueeAction::Zoom)
+                    };
+                    if start_box_zoom {
+                        let graph = (drag_ctx.lens)(s.reborrow());
+                        let anchor_origin = graph.world_position(&drag_id).unwrap_or([0.0, 0.0]);
+                        let world = [anchor_origin[0] + d.start_x, anchor_origin[1] + d.start_y];
+                        changes.extend(graph.step_interaction(
+                            NodeGraphEvent::BoxZoomDown { world },
+                            tx,
+                            true,
+                            |_| true,
+                        ));
+                        drag_ctx.emit(&mut s, changes, tx);
+                        return;
+                    }
+                }
+                Phase::Move => {
+                    if matches!(
+                        (drag_ctx.lens)(s.reborrow()).phase(),
+                        NodeGraphPhase::BoxZoom { .. }
+                    ) {
+                        let graph = (drag_ctx.lens)(s.reborrow());
+                        let sc = graph.scale().max(f32::EPSILON);
+                        let anchor_origin = graph.world_position(&drag_id).unwrap_or([0.0, 0.0]);
+                        let world = [
+                            anchor_origin[0] + d.start_x + d.dx / sc,
+                            anchor_origin[1] + d.start_y + d.dy / sc,
+                        ];
+                        changes.extend(graph.step_interaction(
+                            NodeGraphEvent::BoxZoomMove { world },
+                            tx,
+                            true,
+                            |_| true,
+                        ));
+                        drag_ctx.emit(&mut s, changes, tx);
+                        return;
+                    }
+                }
+                Phase::Up => {
+                    if matches!(
+                        (drag_ctx.lens)(s.reborrow()).phase(),
+                        NodeGraphPhase::BoxZoom { .. }
+                    ) {
+                        let graph = (drag_ctx.lens)(s.reborrow());
+                        let event = if d.cancelled() {
+                            NodeGraphEvent::BoxZoomCancel
+                        } else {
+                            NodeGraphEvent::BoxZoomUp
+                        };
+                        changes.extend(graph.step_interaction(event, tx, true, |_| true));
+                        drag_ctx.emit(&mut s, changes, tx);
+                        return;
+                    }
+                }
+            }
             if !can_drag {
                 match d.phase {
                     Phase::Down => {

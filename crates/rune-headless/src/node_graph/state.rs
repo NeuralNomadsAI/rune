@@ -42,6 +42,7 @@ pub struct NodeGraphState {
     pub(super) hovered_edge: Option<GraphEdgeId>,
     pub(super) camera: ZoomPan,
     pub(super) phase: NodeGraphPhase,
+    pub(super) box_zoom_mode: bool,
     pub(super) snap_grid: Option<[f32; 2]>,
     pub(super) rules: ConnectionRules,
     pub(super) allow_self_loops: bool,
@@ -110,6 +111,7 @@ impl NodeGraphState {
             hovered_edge: None,
             camera: ZoomPan::new_unbounded(),
             phase: NodeGraphPhase::Idle,
+            box_zoom_mode: false,
             snap_grid: None,
             rules: ConnectionRules::default(),
             allow_self_loops: false,
@@ -185,6 +187,16 @@ impl NodeGraphState {
     pub fn with_wheel_mode(mut self, mode: WheelMode) -> Self {
         self.camera.set_wheel_mode(mode);
         self
+    }
+
+    /// True while one-shot box-zoom mode is armed (dragging draws a zoom rectangle).
+    pub fn box_zoom_mode(&self) -> bool {
+        self.box_zoom_mode
+    }
+
+    /// Arms or clears one-shot box-zoom mode. Completing a box zoom or pressing `Escape` clears it.
+    pub fn set_box_zoom_mode(&mut self, active: bool) {
+        self.box_zoom_mode = active;
     }
 
     /// Installs a custom world-space edge router used as the single source of truth for drawing,

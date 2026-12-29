@@ -960,3 +960,125 @@ fn node_graph_dragging_readonly_or_fixed_node_pans_without_selecting() {
     assert!(close2(rt.state.graph.node(&"fixed".into()).unwrap().position, [-120.0, 0.0]));
     assert!(rt.state.graph.selected_nodes().is_empty());
 }
+
+#[test]
+fn node_graph_zoom_to_rect_box_zoom_and_large_graph_culling() {
+    struct App {
+        graph: NodeGraphState,
+    }
+
+    fn view(s: &App, _: &mut Cx<App>) -> El {
+        col().size(800.0, 600.0).child(
+            NodeGraph::new(|a: &mut App| &mut a.graph)
+                .key("bz-ng")
+                .read_only(true)
+                .show_ports(false)
+                .marquee_action(MarqueeAction::Zoom)
+                .build(&s.graph, [800.0, 600.0]),
+        )
+    }
+
+    let mut graph = NodeGraphState::new();
+    for i in 0..400usize {
+        let col_i = (i % 20) as f32;
+        let row_i = (i / 20) as f32;
+        let mut node = GraphNode::new(format!("n{i}"), format!("Node {i}"), [col_i * 220.0, row_i * 120.0])
+            .size(160.0, 64.0)
+            .port(PortSpec::input("in", "In"))
+            .port(PortSpec::output("out", "Out"));
+        if i >= 20 && i < 24 {
+            node = node.parent("grp0");
+        }
+        graph.add_node(node);
+    }
+    graph.add_group(GraphNode::new("grp0", "Sub-mission", [0.0, 0.0]));
+    for i in 0..500usize {
+        let from = i % 399;
+        let to = (i % 399) + 1;
+        graph.add_edge(GraphEdge::new(
+            format!("e{i}"),
+            PortEndpoint::new(format!("n{from}"), "out"),
+            PortEndpoint::new(format!("n{to}"), "in"),
+        ));
+    }
+
+    let mut rt = Runtime::new(App { graph }, view, (800.0, 600.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+
+    // 1. zoom_to_rect zooms > 1.0 on a small rect and < 1.0 on a large rect, centering it.
+    rt.update(|s, tx| {
+        assert!(!s.graph.zoom_to_rect([0.0, 0.0, 0.0, 100.0], tx));
+        assert!(!s.graph.zoom_to_rect([f32::NAN, 0.0, 100.0, 100.0], tx));
+        assert!(s.graph.zoom_to_rect([220.0, 120.0, 160.0, 64.0], tx));
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.graph.scale() > 1.0, "small rect should zoom above 1.0");
+    let center_small = rt.state.graph.world_to_screen([300.0, 152.0]);
+    assert!(close2(center_small, [400.0, 300.0]), "centered small rect: {center_small:?}");
+    let mounted_zoomed = rt
+        .elements()
+        .iter()
+        .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("bz-ng:node:")))
+        .count();
+    assert!(
+        mounted_zoomed > 0 && mounted_zoomed < 40,
+        "expected culled node count < 40, got {mounted_zoomed}"
+    );
+
+    rt.update(|s, tx| {
+        assert!(s.graph.zoom_to_rect([0.0, 0.0, 4400.0, 2400.0], tx));
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.graph.scale() < 1.0, "large rect should zoom below 1.0");
+
+    // 2. MarqueeAction::Zoom + Shift+drag from background zooms without selecting nodes.
+    let scale_before_bg = rt.state.graph.scale();
+    rt.physical_input(rune::PhysicalInput::Modifiers(Mods { shift: true, ..Mods::default() }));
+    rt.pointer_down(100.0, 100.0);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(300.0, 260.0);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(300.0, 260.0);
+    rt.physical_input(rune::PhysicalInput::Modifiers(Mods::default()));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.graph.scale() > scale_before_bg);
+    assert!(rt.state.graph.selected_nodes().is_empty());
+
+    // 3. One-shot box_zoom_mode: drag < 8pt ignored and clears mode; Escape clears mode.
+    rt.update(|s, _| s.graph.set_box_zoom_mode(true));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.graph.box_zoom_mode());
+    rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.graph.box_zoom_mode());
+
+    let scale_before_tiny = rt.state.graph.scale();
+    rt.update(|s, _| s.graph.set_box_zoom_mode(true));
+    rt.frame(1.0 / 60.0);
+    rt.pointer_down(200.0, 200.0);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(204.0, 203.0);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(204.0, 203.0);
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.graph.box_zoom_mode());
+    assert!(close(rt.state.graph.scale(), scale_before_tiny));
+
+    // 4. Shift+drag starting on a read-only node triggers box zoom without selecting.
+    rt.update(|s, tx| {
+        s.graph.zoom_to_rect([0.0, 0.0, 1200.0, 900.0], tx);
+    });
+    rt.frame(1.0 / 60.0);
+    let node_s = rt.state.graph.world_to_screen([80.0, 32.0]);
+    let scale_before_node = rt.state.graph.scale();
+    rt.physical_input(rune::PhysicalInput::Modifiers(Mods { shift: true, ..Mods::default() }));
+    rt.pointer_down(node_s[0], node_s[1]);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(node_s[0] + 180.0, node_s[1] + 140.0);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(node_s[0] + 180.0, node_s[1] + 140.0);
+    rt.physical_input(rune::PhysicalInput::Modifiers(Mods::default()));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.graph.scale() > scale_before_node);
+    assert!(rt.state.graph.selected_nodes().is_empty());
+}

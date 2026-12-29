@@ -53,6 +53,11 @@ pub enum NodeGraphPhase {
         current_world: [f32; 2],
         additive: bool,
     },
+    /// Active box-zoom rectangle gesture triggered by `box_zoom_mode` or `MarqueeAction::Zoom`.
+    BoxZoom {
+        start_world: [f32; 2],
+        current_world: [f32; 2],
+    },
 }
 
 impl NodeGraphPhase {
@@ -101,6 +106,15 @@ pub enum NodeGraphEvent {
     },
     BgCancel,
 
+    BoxZoomDown {
+        world: [f32; 2],
+    },
+    BoxZoomMove {
+        world: [f32; 2],
+    },
+    BoxZoomUp,
+    BoxZoomCancel,
+
     NodeDown {
         anchor: GraphNodeId,
         origins: Vec<(GraphNodeId, [f32; 2])>,
@@ -145,6 +159,7 @@ pub enum NodeGraphEffect {
     MoveCancel { origins: Vec<(GraphNodeId, [f32; 2])> },
     Connect { from: PortEndpoint, to: PortEndpoint },
     MarqueeCommit { world_rect: [f32; 4], additive: bool },
+    BoxZoomCommit { world_rect: [f32; 4] },
     SyncOverlay,
 }
 
@@ -225,6 +240,24 @@ pub fn step_phase(phase: &mut NodeGraphPhase, event: NodeGraphEvent) -> Effects<
             Effects::none()
         }
         (NodeGraphPhase::Marquee { .. }, NodeGraphEvent::BgCancel) => {
+            Effects::one(NodeGraphEffect::SyncOverlay)
+        }
+        (_, NodeGraphEvent::BoxZoomDown { world }) => {
+            *phase = NodeGraphPhase::BoxZoom { start_world: world, current_world: world };
+            Effects::one(NodeGraphEffect::SyncOverlay)
+        }
+        (NodeGraphPhase::BoxZoom { start_world, .. }, NodeGraphEvent::BoxZoomMove { world }) => {
+            *phase = NodeGraphPhase::BoxZoom { start_world, current_world: world };
+            Effects::one(NodeGraphEffect::SyncOverlay)
+        }
+        (NodeGraphPhase::BoxZoom { start_world, current_world }, NodeGraphEvent::BoxZoomUp) => {
+            let world_rect = normalize_rect(start_world, current_world);
+            Effects::two(
+                NodeGraphEffect::BoxZoomCommit { world_rect },
+                NodeGraphEffect::SyncOverlay,
+            )
+        }
+        (NodeGraphPhase::BoxZoom { .. }, NodeGraphEvent::BoxZoomCancel) => {
             Effects::one(NodeGraphEffect::SyncOverlay)
         }
 
@@ -341,6 +374,9 @@ pub fn step_phase(phase: &mut NodeGraphPhase, event: NodeGraphEvent) -> Effects<
             Effects::one(NodeGraphEffect::RestoreView(before))
         }
         (NodeGraphPhase::Marquee { .. }, NodeGraphEvent::CancelInteraction) => {
+            Effects::one(NodeGraphEffect::SyncOverlay)
+        }
+        (NodeGraphPhase::BoxZoom { .. }, NodeGraphEvent::CancelInteraction) => {
             Effects::one(NodeGraphEffect::SyncOverlay)
         }
         (NodeGraphPhase::Idle, _) => Effects::none(),
