@@ -1,0 +1,1 @@
+- Added `NodeGraphLabel`, `NodeGraphLabelsFn`, `.labels(...)`, and `.labels_rc(...)` to `NodeGraph` / `ErasedNodeGraph` so accessibility roles, default names, descriptions, and live announcements can be localized, and aligned the default English copy with `read_only` and `show_ports` states.

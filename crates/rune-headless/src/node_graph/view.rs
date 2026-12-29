@@ -13,6 +13,7 @@ use super::edges::{
     EDGE_LABEL_MIN_SCALE, EdgeLabelCtx, default_headless_edge_label, push_edge_overlays,
 };
 use super::geometry::{ancestor_depth, rects_intersect};
+use super::labels::{NodeGraphLabel, NodeGraphLabelsFn, resolve_label};
 use super::look::{NodeGraphLook, PortRenderCtx, PortShape, PortStyle};
 use super::machine::{NodeGraphEvent, NodeGraphPhase};
 use super::navigation::{ArrowKeys, KeyTarget};
@@ -54,6 +55,7 @@ pub struct ErasedNodeGraph {
     lens: Lens<NodeGraphState>,
     key: String,
     label: Option<String>,
+    labels: Option<NodeGraphLabelsFn>,
     grid: GridStyle,
     look: NodeGraphLook,
     port_shape: PortShape,
@@ -88,6 +90,7 @@ pub(super) struct SharedCtx {
     pub reparent_validator: Option<NodeGraphReparentValidator>,
     pub on_change: Option<NodeGraphChangeHandler>,
     pub on_node_activate: Option<NodeGraphNodeActivateHandler>,
+    pub labels: Option<NodeGraphLabelsFn>,
     pub read_only: bool,
     pub show_ports: bool,
     pub follow_focus: bool,
@@ -96,6 +99,10 @@ pub(super) struct SharedCtx {
 }
 
 impl SharedCtx {
+    pub(super) fn label_text(&self, label: NodeGraphLabel<'_>) -> String {
+        resolve_label(self.labels.as_ref(), label)
+    }
+
     pub(super) fn validate_extra(&self, state: StateRef<'_>, req: &ConnectionRequest) -> bool {
         self.validator.as_ref().is_none_or(|f| f(state, req))
     }
@@ -132,6 +139,7 @@ impl ErasedNodeGraph {
             lens,
             key: "node-graph".into(),
             label: None,
+            labels: None,
             grid: GridStyle::default(),
             look: NodeGraphLook::default(),
             port_shape: PortShape::Circle,
@@ -168,6 +176,19 @@ impl ErasedNodeGraph {
     /// Accessible name for the node graph canvas region.
     pub fn label(mut self, label: impl Into<String>) -> Self {
         self.label = crate::nonblank(label);
+        self
+    }
+
+    /// Overrides default English accessibility roles, descriptions, and live announcements.
+    /// Returning `None` from `f` falls back to the built-in English copy.
+    pub fn labels(mut self, f: impl Fn(NodeGraphLabel<'_>) -> Option<String> + 'static) -> Self {
+        self.labels = Some(Rc::new(f));
+        self
+    }
+
+    /// Installs a pre-wrapped optional accessibility label override closure.
+    pub fn labels_rc(mut self, labels: Option<NodeGraphLabelsFn>) -> Self {
+        self.labels = labels;
         self
     }
 
@@ -492,6 +513,7 @@ impl ErasedNodeGraph {
             reparent_validator: self.reparent_validator,
             on_change: self.on_change,
             on_node_activate: self.on_node_activate,
+            labels: self.labels,
             read_only: self.read_only,
             show_ports: self.show_ports,
             follow_focus: self.follow_focus,
@@ -656,19 +678,23 @@ impl ErasedNodeGraph {
         let bg_move = shared.clone();
         let bg_hover = shared.clone();
 
+        let canvas_role_desc = shared.label_text(NodeGraphLabel::CanvasRoleDescription);
+        let canvas_name = self
+            .label
+            .unwrap_or_else(|| shared.label_text(NodeGraphLabel::CanvasDefaultName));
+        let canvas_desc = shared.label_text(NodeGraphLabel::CanvasDescription {
+            nodes: state.nodes().len(),
+            edges: state.edges().len(),
+            wheel_mode: effective_wheel_mode,
+            read_only: self.read_only,
+            box_zoom: false,
+        });
+
         el().key(self.key.clone())
             .role("group")
-            .role_description("node graph")
-            .label(self.label.unwrap_or_else(|| "Node graph".into()))
-            .description(format!(
-                "{} nodes, {} edges. Drag to pan, Shift+drag to box select, {}, Delete to remove selection.",
-                state.nodes().len(),
-                state.edges().len(),
-                match effective_wheel_mode {
-                    WheelMode::Pan => "Ctrl/Cmd+scroll to zoom",
-                    WheelMode::Zoom => "Scroll to zoom, Shift/Ctrl/Cmd+scroll to pan",
-                }
-            ))
+            .role_description(canvas_role_desc)
+            .label(canvas_name)
+            .description(canvas_desc)
             .multiselectable(true)
             .w_full()
             .grow(1.0)

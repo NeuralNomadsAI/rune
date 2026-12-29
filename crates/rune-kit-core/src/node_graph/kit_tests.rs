@@ -593,3 +593,37 @@ fn kit_node_graph_show_ports_false_omits_port_elements() {
     let tree = rt.accessibility_json();
     assert!(find_a11y(&tree, &out_key).is_none());
 }
+
+#[test]
+fn kit_node_graph_labels_override_a11y_copy() {
+    struct App {
+        graph: NodeGraphState,
+    }
+
+    fn view(s: &App, _: &mut Cx<App>) -> El {
+        let kit = Kit::neutral(true);
+        col().size(800.0, 600.0).child(
+            NodeGraph::new(|a: &mut App| &mut a.graph)
+                .key("kit-lbl")
+                .read_only(true)
+                .show_ports(false)
+                .labels(|l| match l {
+                    NodeGraphLabel::CanvasDefaultName => Some("Vue nodale".into()),
+                    NodeGraphLabel::NodeRoleDescription { is_group: false } => Some("étape".into()),
+                    _ => None,
+                })
+                .build(&s.graph, [800.0, 600.0], &kit),
+        )
+    }
+
+    let mut graph = NodeGraphState::new();
+    graph.add_node(GraphNode::new("a", "Alpha", [0.0, 0.0]).size(120.0, 60.0));
+    let mut rt = Runtime::new(App { graph }, view, (800.0, 600.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let tree = rt.accessibility_json();
+    assert_eq!(find_a11y(&tree, "kit-lbl").unwrap()["name"], "Vue nodale");
+    assert_eq!(
+        find_a11y(&tree, &node_el_key("kit-lbl", &"a".into())).unwrap()["roleDescription"],
+        "étape"
+    );
+}

@@ -775,3 +775,81 @@ fn read_only_ports_are_passive_and_show_ports_false_omits_handles_and_trims_flus
         "expected flush tip near {b_left}, got {tip_x_flush} (with ports: {tip_x_with_ports})"
     );
 }
+
+#[test]
+fn node_graph_read_only_defaults_and_custom_labels_override_a11y_copy() {
+    struct App {
+        graph: NodeGraphState,
+        custom: bool,
+    }
+
+    fn view(s: &App, _: &mut Cx<App>) -> El {
+        let mut ng = NodeGraph::new(|a: &mut App| &mut a.graph)
+            .key("lbl-ng")
+            .read_only(true)
+            .show_ports(false)
+            .arrow_keys(ArrowKeys::Focus)
+            .focusable_edges(true);
+        if s.custom {
+            ng = ng.labels(|l| match l {
+                NodeGraphLabel::CanvasRoleDescription => Some("graphe de mission".into()),
+                NodeGraphLabel::CanvasDefaultName => Some("Graphe".into()),
+                NodeGraphLabel::CanvasDescription { nodes, edges, .. } => {
+                    Some(format!("{nodes} nœuds, {edges} liens"))
+                }
+                NodeGraphLabel::NodeRoleDescription { is_group: false } => Some("tâche".into()),
+                NodeGraphLabel::NodeDescription { .. } => Some("Flèches pour naviguer.".into()),
+                NodeGraphLabel::EdgeDefaultName { from, to } => {
+                    Some(format!("De {from} vers {to}"))
+                }
+                NodeGraphLabel::EdgeDescription { read_only: true } => {
+                    Some("Entrée pour sélectionner.".into())
+                }
+                _ => None,
+            });
+        }
+        col().size(800.0, 600.0).child(ng.build(&s.graph, [800.0, 600.0]))
+    }
+
+    let mut graph = NodeGraphState::new();
+    graph.add_node(basic_node("a", "Alpha", [-160.0, 0.0]));
+    graph.add_node(basic_node("b", "Beta", [80.0, 0.0]));
+    graph.add_edge(GraphEdge::new(
+        "e1",
+        PortEndpoint::new("a", "out"),
+        PortEndpoint::new("b", "in"),
+    ));
+
+    let mut rt = Runtime::new(
+        App { graph, custom: false },
+        view,
+        (800.0, 600.0),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+
+    let a_key = node_el_key("lbl-ng", &"a".into());
+    let e_key = edge_el_key("lbl-ng", &"e1".into());
+    let tree = rt.accessibility_json();
+    let canvas_desc = find_a11y(&tree, "lbl-ng").unwrap()["description"].as_str().unwrap();
+    assert!(!canvas_desc.contains("Delete"), "read-only canvas desc: {canvas_desc}");
+    let node_desc = find_a11y(&tree, &a_key).unwrap()["description"].as_str().unwrap();
+    assert!(!node_desc.contains("Alt+arrow"), "read-only node desc: {node_desc}");
+    assert!(!node_desc.contains("ports"), "hidden ports node desc: {node_desc}");
+    let edge_desc = find_a11y(&tree, &e_key).unwrap()["description"].as_str().unwrap();
+    assert!(!edge_desc.contains("Delete"), "read-only edge desc: {edge_desc}");
+
+    rt.update(|s, _| s.custom = true);
+    rt.frame(1.0 / 60.0);
+    let tree = rt.accessibility_json();
+    let canvas = find_a11y(&tree, "lbl-ng").unwrap();
+    assert_eq!(canvas["name"], "Graphe");
+    assert_eq!(canvas["roleDescription"], "graphe de mission");
+    assert_eq!(canvas["description"], "2 nœuds, 1 liens");
+    let node = find_a11y(&tree, &a_key).unwrap();
+    assert_eq!(node["roleDescription"], "tâche");
+    assert_eq!(node["description"], "Flèches pour naviguer.");
+    let edge = find_a11y(&tree, &e_key).unwrap();
+    assert_eq!(edge["name"], "De Alpha vers Beta");
+    assert_eq!(edge["description"], "Entrée pour sélectionner.");
+}

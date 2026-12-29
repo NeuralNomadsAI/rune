@@ -4,6 +4,7 @@
 
 use rune::{KeyEvent, LiveRegion, StateAccess, Tx};
 
+use super::labels::NodeGraphLabel;
 use super::machine::{NodeGraphKeyAction, NodeGraphPhase, decode_node_graph_key_with};
 use super::ports::node_el_key;
 use super::state::NodeGraphState;
@@ -189,7 +190,7 @@ impl SharedCtx {
         };
         tx.focus(node_el_key(&self.graph_key, &next), true);
         if !title.is_empty() {
-            tx.announce(format!("Node {title}"), LiveRegion::Polite);
+            tx.announce(self.label_text(NodeGraphLabel::AnnounceNode { title: &title }), LiveRegion::Polite);
         }
         if let Some(ch) = ch {
             self.emit(state, vec![ch], tx);
@@ -231,15 +232,21 @@ impl SharedCtx {
                 let result = {
                     let graph = (self.lens)(state.reborrow());
                     if !matches!(graph.phase(), NodeGraphPhase::Idle) {
-                        Some((graph.cancel_interaction(tx), "Cancelled graph interaction"))
+                        Some((
+                            graph.cancel_interaction(tx),
+                            NodeGraphLabel::AnnounceCancelledInteraction,
+                        ))
                     } else if graph.clear_selection() {
-                        Some((vec![graph.selection_change()], "Cleared selection"))
+                        Some((
+                            vec![graph.selection_change()],
+                            NodeGraphLabel::AnnounceClearedSelection,
+                        ))
                     } else {
                         None
                     }
                 };
                 if let Some((changes, msg)) = result {
-                    tx.announce(msg, LiveRegion::Polite);
+                    tx.announce(self.label_text(msg), LiveRegion::Polite);
                     self.emit(state, changes, tx);
                     true
                 } else {
@@ -257,7 +264,10 @@ impl SharedCtx {
                     }
                 };
                 if let Some((count, ch)) = selected {
-                    tx.announce(format!("Selected {count} items"), LiveRegion::Polite);
+                    tx.announce(
+                        self.label_text(NodeGraphLabel::AnnounceSelectedCount { count }),
+                        LiveRegion::Polite,
+                    );
                     self.emit(state, vec![ch], tx);
                 }
                 true
@@ -298,7 +308,10 @@ impl SharedCtx {
                     return matches!(target, KeyTarget::Edge(_));
                 }
                 tx.focus(self.graph_key.clone(), true);
-                tx.announce("Deleted selection", LiveRegion::Polite);
+                tx.announce(
+                    self.label_text(NodeGraphLabel::AnnounceDeletedSelection),
+                    LiveRegion::Polite,
+                );
                 self.emit(state, changes, tx);
                 true
             }
