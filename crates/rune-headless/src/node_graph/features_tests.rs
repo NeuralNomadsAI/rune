@@ -821,3 +821,142 @@ fn node_graph_rtl_keeps_nodes_ports_and_labels_physically_aligned() {
         "RTL edge label center {lbl_center:?} drifted from {mid_screen:?}"
     );
 }
+
+#[test]
+fn node_graph_dragging_readonly_or_fixed_node_pans_without_selecting() {
+    struct App {
+        graph: NodeGraphState,
+        read_only: bool,
+        activated: Vec<GraphNodeId>,
+        child_clicks: usize,
+    }
+
+    fn view(s: &App, _: &mut Cx<App>) -> El {
+        col().size(800.0, 600.0).child(
+            NodeGraph::new(|a: &mut App| &mut a.graph)
+                .key("ro-pan")
+                .read_only(s.read_only)
+                .node_view(|node, _| {
+                    let mut card = col().w_full().h_full();
+                    if node.id == GraphNodeId::from("free") {
+                        card = card.child(
+                            rune::el()
+                                .w(120.0)
+                                .h(24.0)
+                                .on_press(|a: &mut App| a.child_clicks += 1),
+                        );
+                    }
+                    card
+                })
+                .on_node_activate(|a: &mut App, id, _| a.activated.push(id))
+                .build(&s.graph, [800.0, 600.0]),
+        )
+    }
+
+    let mut graph = NodeGraphState::new();
+    let mut fixed = step_node("fixed", "Fixed", [-120.0, 0.0]);
+    fixed.draggable = false;
+    graph.add_node(fixed);
+    graph.add_node(step_node("free", "Free", [100.0, 0.0]));
+
+    let mut rt = Runtime::new(
+        App { graph, read_only: true, activated: Vec::new(), child_clicks: 0 },
+        view,
+        (800.0, 600.0),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+
+    // 1. Drag from a node in read_only mode pans the camera without selecting or activating.
+    let pan_before = rt.state.graph.camera().resolved().1;
+    let free_center = rt.state.graph.world_to_screen([160.0, 30.0]);
+    rt.pointer_down(free_center[0], free_center[1]);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(free_center[0] + 60.0, free_center[1] + 40.0);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(free_center[0] + 60.0, free_center[1] + 40.0);
+    rt.frame(1.0 / 60.0);
+    let pan_after = rt.state.graph.camera().resolved().1;
+    assert!(close2(pan_after, [pan_before[0] + 60.0, pan_before[1] + 40.0]));
+    assert!(rt.state.graph.selected_nodes().is_empty());
+    assert!(rt.state.activated.is_empty());
+    assert!(matches!(rt.state.graph.phase(), NodeGraphPhase::Idle));
+
+    // 2. Simple click selects and focuses; double-click activates.
+    let free_center = rt.state.graph.world_to_screen([160.0, 30.0]);
+    rt.pointer_down(free_center[0], free_center[1]);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(free_center[0], free_center[1]);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.graph.is_node_selected(&"free".into()));
+    assert!(close2(rt.state.graph.camera().resolved().1, pan_after));
+    assert_eq!(rt.state.activated.len(), 0);
+
+    rt.frame(0.05);
+    rt.pointer_down(free_center[0], free_center[1]);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(free_center[0], free_center[1]);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.activated, vec![GraphNodeId::from("free")]);
+
+    // 3. Cancelled drag from read-only node restores the prior camera view without selecting.
+    rt.update(|s, _| {
+        s.graph.clear_selection();
+    });
+    rt.frame(1.0 / 60.0);
+    let pan_cancel_start = rt.state.graph.camera().resolved().1;
+    rt.pointer_down(free_center[0], free_center[1]);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(free_center[0] - 45.0, free_center[1] - 30.0);
+    rt.frame(1.0 / 60.0);
+    rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(free_center[0] - 45.0, free_center[1] - 30.0);
+    rt.frame(1.0 / 60.0);
+    assert!(close2(rt.state.graph.camera().resolved().1, pan_cancel_start));
+    assert!(rt.state.graph.selected_nodes().is_empty());
+    assert!(matches!(rt.state.graph.phase(), NodeGraphPhase::Idle));
+
+    // 3b. Clickable `.on_press` child inside a read-only node still fires on tap without selecting
+    // the node or panning, and dragging off it cancels the press cleanly without corrupting phase.
+    let child_pt = rt.state.graph.world_to_screen([160.0, 12.0]);
+    rt.pointer_down(child_pt[0], child_pt[1]);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(child_pt[0], child_pt[1]);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.child_clicks, 1);
+    assert!(close2(rt.state.graph.camera().resolved().1, pan_cancel_start));
+    assert!(rt.state.graph.selected_nodes().is_empty());
+
+    rt.pointer_down(child_pt[0], child_pt[1]);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(child_pt[0] + 50.0, child_pt[1] + 30.0);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(child_pt[0] + 50.0, child_pt[1] + 30.0);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.child_clicks, 1);
+    assert!(close2(rt.state.graph.camera().resolved().1, pan_cancel_start));
+    assert!(rt.state.graph.selected_nodes().is_empty());
+    assert!(matches!(rt.state.graph.phase(), NodeGraphPhase::Idle));
+
+    // 4. Dragging a non-draggable node while read_only == false also pans the canvas.
+    rt.update(|s, _| {
+        s.read_only = false;
+        s.graph.clear_selection();
+    });
+    rt.frame(1.0 / 60.0);
+    let pan_fixed_before = rt.state.graph.camera().resolved().1;
+    let fixed_center = rt.state.graph.world_to_screen([-60.0, 30.0]);
+    rt.pointer_down(fixed_center[0], fixed_center[1]);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(fixed_center[0] + 35.0, fixed_center[1] - 25.0);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(fixed_center[0] + 35.0, fixed_center[1] - 25.0);
+    rt.frame(1.0 / 60.0);
+    assert!(close2(
+        rt.state.graph.camera().resolved().1,
+        [pan_fixed_before[0] + 35.0, pan_fixed_before[1] - 25.0]
+    ));
+    assert!(close2(rt.state.graph.node(&"fixed".into()).unwrap().position, [-120.0, 0.0]));
+    assert!(rt.state.graph.selected_nodes().is_empty());
+}

@@ -257,7 +257,10 @@ pub(super) fn build_node_el(
     } else {
         10 + depth_bias
     };
-    let cursor = if shared.read_only || !node.draggable {
+    let can_drag = !shared.read_only && node.draggable;
+    let cursor = if matches!(state.phase(), NodeGraphPhase::Panning { moved: true, .. }) {
+        Cursor::Grabbing
+    } else if !can_drag {
         if node.selectable { Cursor::Pointer } else { Cursor::Default }
     } else if dragging {
         Cursor::Grabbing
@@ -293,6 +296,82 @@ pub(super) fn build_node_el(
             let allow_live = drag_ctx.on_change.is_none();
             let mut changes = Vec::new();
             let mut should_activate = false;
+            if !can_drag {
+                match d.phase {
+                    Phase::Down => {
+                        let graph = (drag_ctx.lens)(s.reborrow());
+                        changes.extend(graph.step_interaction(
+                            NodeGraphEvent::BgDown {
+                                view: graph.camera().view(),
+                                world: [0.0, 0.0],
+                                marquee: false,
+                                additive: false,
+                            },
+                            tx,
+                            true,
+                            |_| true,
+                        ));
+                    }
+                    Phase::Move => {
+                        let graph = (drag_ctx.lens)(s.reborrow());
+                        if matches!(graph.phase(), NodeGraphPhase::Panning { .. }) {
+                            changes.extend(graph.step_interaction(
+                                NodeGraphEvent::BgMove {
+                                    travel: [d.dx, d.dy],
+                                    world: [0.0, 0.0],
+                                },
+                                tx,
+                                true,
+                                |_| true,
+                            ));
+                        }
+                    }
+                    Phase::Up if d.cancelled() => {
+                        let graph = (drag_ctx.lens)(s.reborrow());
+                        changes.extend(graph.step_interaction(
+                            NodeGraphEvent::BgCancel,
+                            tx,
+                            true,
+                            |_| true,
+                        ));
+                    }
+                    Phase::Up => {
+                        let graph = (drag_ctx.lens)(s.reborrow());
+                        if matches!(graph.phase(), NodeGraphPhase::Panning { moved: true, .. }) {
+                            changes.extend(graph.step_interaction(
+                                NodeGraphEvent::BgUp { clicks: 0 },
+                                tx,
+                                true,
+                                |_| true,
+                            ));
+                        } else if matches!(
+                            graph.phase(),
+                            NodeGraphPhase::Panning { moved: false, .. }
+                        ) {
+                            changes.extend(graph.step_interaction(
+                                NodeGraphEvent::BgCancel,
+                                tx,
+                                true,
+                                |_| true,
+                            ));
+                            tx.focus(node_el_key(&drag_ctx.graph_key, &drag_id), false);
+                            let already_selected = graph.is_node_selected(&drag_id);
+                            if (additive || !already_selected)
+                                && graph.select_node(&drag_id, additive)
+                            {
+                                changes.push(graph.selection_change());
+                            }
+                            let plain_mods = !mods.shift && !mods.cmd && !mods.ctrl && !mods.alt;
+                            should_activate = plain_mods && d.clicks == 2;
+                        }
+                    }
+                }
+                drag_ctx.emit(&mut s, changes, tx);
+                if should_activate && let Some(cb) = &drag_ctx.on_node_activate {
+                    cb(s, drag_id.clone(), tx);
+                }
+                return;
+            }
             match d.phase {
                 Phase::Down => {
                     let graph = (drag_ctx.lens)(s.reborrow());
@@ -301,74 +380,68 @@ pub(super) fn build_node_el(
                     if (additive || !already_selected) && graph.select_node(&drag_id, additive) {
                         changes.push(graph.selection_change());
                     }
-                    if !drag_ctx.read_only {
-                        let origins = graph.drag_origins_for(&drag_id);
-                        if !origins.is_empty() {
-                            changes.extend(graph.step_interaction(
-                                NodeGraphEvent::NodeDown { anchor: drag_id.clone(), origins },
-                                tx,
-                                allow_live,
-                                |_| true,
-                            ));
-                        }
+                    let origins = graph.drag_origins_for(&drag_id);
+                    if !origins.is_empty() {
+                        changes.extend(graph.step_interaction(
+                            NodeGraphEvent::NodeDown { anchor: drag_id.clone(), origins },
+                            tx,
+                            allow_live,
+                            |_| true,
+                        ));
                     }
                 }
                 Phase::Move => {
-                    if !drag_ctx.read_only {
-                        let (snapped, pointer_world, excluded_ids) = {
-                            let graph = (drag_ctx.lens)(s.reborrow());
-                            let sc = graph.scale().max(f32::EPSILON);
-                            let raw = [d.dx / sc, d.dy / sc];
-                            let anchor_origin =
-                                graph.world_position(&drag_id).unwrap_or([0.0, 0.0]);
-                            let pointer_world = [
-                                anchor_origin[0] + d.start_x + raw[0],
-                                anchor_origin[1] + d.start_y + raw[1],
-                            ];
-                            let (snapped, excluded_ids) =
-                                if let NodeGraphPhase::DraggingNodes { origins, .. } = graph.phase()
-                                {
-                                    let ids = origins.iter().map(|(id, _)| id.clone()).collect();
-                                    (graph.compute_drag_delta(origins, raw), ids)
-                                } else {
-                                    (raw, Vec::new())
-                                };
-                            (snapped, pointer_world, excluded_ids)
-                        };
-                        {
-                            let graph = (drag_ctx.lens)(s.reborrow());
-                            changes.extend(graph.step_interaction(
-                                NodeGraphEvent::NodeMove {
-                                    travel_px: [d.dx, d.dy],
-                                    world_delta: snapped,
-                                },
-                                tx,
-                                allow_live,
-                                |_| true,
-                            ));
-                        }
-                        let candidate = {
-                            let graph = (drag_ctx.lens)(s.reborrow());
-                            if graph.phase().is_dragging_nodes() {
-                                graph.hit_test_group(pointer_world, &excluded_ids)
+                    let (snapped, pointer_world, excluded_ids) = {
+                        let graph = (drag_ctx.lens)(s.reborrow());
+                        let sc = graph.scale().max(f32::EPSILON);
+                        let raw = [d.dx / sc, d.dy / sc];
+                        let anchor_origin = graph.world_position(&drag_id).unwrap_or([0.0, 0.0]);
+                        let pointer_world = [
+                            anchor_origin[0] + d.start_x + raw[0],
+                            anchor_origin[1] + d.start_y + raw[1],
+                        ];
+                        let (snapped, excluded_ids) =
+                            if let NodeGraphPhase::DraggingNodes { origins, .. } = graph.phase() {
+                                let ids = origins.iter().map(|(id, _)| id.clone()).collect();
+                                (graph.compute_drag_delta(origins, raw), ids)
                             } else {
-                                None
-                            }
-                        };
-                        let drop_target = candidate.filter(|group_id| {
-                            excluded_ids
-                                .iter()
-                                .any(|nid| drag_ctx.validate_reparent(s.as_state_ref(), nid, Some(group_id)))
-                        });
+                                (raw, Vec::new())
+                            };
+                        (snapped, pointer_world, excluded_ids)
+                    };
+                    {
+                        let graph = (drag_ctx.lens)(s.reborrow());
+                        changes.extend(graph.step_interaction(
+                            NodeGraphEvent::NodeMove {
+                                travel_px: [d.dx, d.dy],
+                                world_delta: snapped,
+                            },
+                            tx,
+                            allow_live,
+                            |_| true,
+                        ));
+                    }
+                    let candidate = {
                         let graph = (drag_ctx.lens)(s.reborrow());
                         if graph.phase().is_dragging_nodes() {
-                            changes.extend(graph.step_interaction(
-                                NodeGraphEvent::SetDropTarget(drop_target),
-                                tx,
-                                allow_live,
-                                |_| true,
-                            ));
+                            graph.hit_test_group(pointer_world, &excluded_ids)
+                        } else {
+                            None
                         }
+                    };
+                    let drop_target = candidate.filter(|group_id| {
+                        excluded_ids.iter().any(|nid| {
+                            drag_ctx.validate_reparent(s.as_state_ref(), nid, Some(group_id))
+                        })
+                    });
+                    let graph = (drag_ctx.lens)(s.reborrow());
+                    if graph.phase().is_dragging_nodes() {
+                        changes.extend(graph.step_interaction(
+                            NodeGraphEvent::SetDropTarget(drop_target),
+                            tx,
+                            allow_live,
+                            |_| true,
+                        ));
                     }
                 }
                 Phase::Up if d.cancelled() => {

@@ -1,0 +1,1 @@
+- Fixed `NodeGraph` so dragging a read-only or non-draggable node pans the canvas instead of swallowing the gesture, while keeping click selection, double-click activation, and drag cancellation restoring the prior camera view.
