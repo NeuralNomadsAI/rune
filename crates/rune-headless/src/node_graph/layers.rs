@@ -558,6 +558,10 @@ impl NodeGraphState {
         *self.cached_port_style_for.borrow_mut() = resolver;
     }
 
+    pub(crate) fn set_cached_show_ports(&self, show: bool) {
+        self.cached_show_ports.set(show);
+    }
+
     pub(crate) fn prepare_build(&self, look: NodeGraphLook, grid: GridStyle, overscan: f32) {
         self.cached_look.set(look.sanitized());
         self.cached_grid.set(grid);
@@ -676,12 +680,21 @@ impl NodeGraphState {
             // `port_style_for` (which may hold interior-mutable state) match unculled invocation.
             let custom = self.custom_edge_path(edge, from_world, from_side, to_world, to_side);
             let markers = self.resolved_edge_markers(&edge.id);
-            let from_port_radius = if markers.start().is_some_and(|m| m.inset().is_none()) {
+            let show_ports = self.cached_show_ports.get();
+            let from_port_radius = if !show_ports {
+                0.0
+            } else if markers.start().is_some_and(|m| m.inset().is_none()) {
                 resolved_marker_port_radius(self, from_idx, &edge.from, port_style_for, look)
-            } else { look.port_radius };
-            let to_port_radius = if markers.end().is_some_and(|m| m.inset().is_none()) {
+            } else {
+                look.port_radius
+            };
+            let to_port_radius = if !show_ports {
+                0.0
+            } else if markers.end().is_some_and(|m| m.inset().is_none()) {
                 resolved_marker_port_radius(self, to_idx, &edge.to, port_style_for, look)
-            } else { look.port_radius };
+            } else {
+                look.port_radius
+            };
             let selected = !self.selected_edges.is_empty() && self.selected_edges.contains(&edge.id);
             let hovered = self.hovered_edge.as_ref() == Some(&edge.id);
             let stroke = self.edge_strokes.get(&edge.id);

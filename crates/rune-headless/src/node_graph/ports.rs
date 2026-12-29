@@ -217,23 +217,26 @@ pub(super) fn build_node_el(
         drop_target,
     );
 
-    let mut children = Vec::with_capacity(node.ports.len() + 1);
+    let mut children =
+        Vec::with_capacity(if shared.show_ports { node.ports.len() + 1 } else { 1 });
     children.push(body.size(w, h));
-    for port in &node.ports {
-        if let Some(anchor) = port_local_anchor_for_size(node, eff_size, &port.id) {
-            children.push(build_port_el(
-                state,
-                node,
-                port,
-                anchor,
-                selected,
-                scale,
-                default_port_shape,
-                port_style_for,
-                port_renderer,
-                shared,
-                look,
-            ));
+    if shared.show_ports {
+        for port in &node.ports {
+            if let Some(anchor) = port_local_anchor_for_size(node, eff_size, &port.id) {
+                children.push(build_port_el(
+                    state,
+                    node,
+                    port,
+                    anchor,
+                    selected,
+                    scale,
+                    default_port_shape,
+                    port_style_for,
+                    port_renderer,
+                    shared,
+                    look,
+                ));
+            }
         }
     }
 
@@ -588,6 +591,18 @@ fn build_port_el(
     let port_label = port.label.clone();
 
     let visual = port_renderer(port, port_ctx).inert().a11y_hidden();
+
+    if shared.read_only {
+        return el()
+            .key(port_el_key(&shared.graph_key, &node.id, &port.id))
+            .absolute(anchor[0] - hit_size * 0.5, anchor[1] - hit_size * 0.5)
+            .unmirrored()
+            .size(hit_size, hit_size)
+            .center()
+            .inert()
+            .a11y_hidden()
+            .child(visual);
+    }
 
     el().key(port_el_key(&shared.graph_key, &node.id, &port.id))
         .role("button")

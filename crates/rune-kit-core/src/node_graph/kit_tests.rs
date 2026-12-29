@@ -551,3 +551,45 @@ fn kit_reexports_and_struct_literal_locks() {
     assert!(graph.edge_routing().is_multigraph());
     assert!(!graph.default_edge_markers().is_empty());
 }
+
+#[test]
+fn kit_node_graph_show_ports_false_omits_port_elements() {
+    struct App {
+        graph: NodeGraphState,
+    }
+
+    fn view(s: &App, _: &mut Cx<App>) -> El {
+        let kit = Kit::neutral(true);
+        col().size(800.0, 600.0).child(
+            NodeGraph::new(|a: &mut App| &mut a.graph)
+                .key("kit-no-ports")
+                .read_only(true)
+                .show_ports(false)
+                .build(&s.graph, [800.0, 600.0], &kit),
+        )
+    }
+
+    let mut graph = NodeGraphState::new();
+    graph.add_node(
+        GraphNode::new("a", "Alpha", [-160.0, 0.0])
+            .size(120.0, 60.0)
+            .port(PortSpec::output("out", "Out")),
+    );
+    graph.add_node(
+        GraphNode::new("b", "Beta", [80.0, 0.0])
+            .size(120.0, 60.0)
+            .port(PortSpec::input("in", "In")),
+    );
+    graph.add_edge(GraphEdge::new(
+        "e1",
+        PortEndpoint::new("a", "out"),
+        PortEndpoint::new("b", "in"),
+    ));
+
+    let mut rt = Runtime::new(App { graph }, view, (800.0, 600.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let out_key = port_el_key("kit-no-ports", &"a".into(), &"out".into());
+    assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some(out_key.as_str())));
+    let tree = rt.accessibility_json();
+    assert!(find_a11y(&tree, &out_key).is_none());
+}

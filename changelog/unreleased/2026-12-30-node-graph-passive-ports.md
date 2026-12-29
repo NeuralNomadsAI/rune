@@ -1,0 +1,1 @@
+- Added `NodeGraph::show_ports(bool)` and made read-only port handles passive (`.inert().a11y_hidden()`, non-focusable, without button role or handlers). When `show_ports(false)` is set, no port elements are mounted and edge markers terminate flush at node borders.

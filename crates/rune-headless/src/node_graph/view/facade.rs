@@ -63,7 +63,7 @@ impl<S: 'static> NodeGraph<S> {
         0 => "ErasedNodeGraph";
         ((impl Into<String>): key, label)
         ((f32): edge_width, port_radius, port_hit_size, min_scale, max_scale, padding, overscan, nudge_step)
-        ((bool): read_only, show_edge_labels, follow_focus, focusable_edges)
+        ((bool): read_only, show_ports, show_edge_labels, follow_focus, focusable_edges)
         (grid(grid: GridStyle))
         (look(look: NodeGraphLook))
         (with_look(f: impl Fn(&mut NodeGraphLook) + 'static))

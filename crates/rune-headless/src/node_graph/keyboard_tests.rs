@@ -678,3 +678,100 @@ fn focusable_edges_stay_reachable_offscreen_and_delete_never_removes_unrelated_n
     rt.frame(1.0 / 60.0);
     assert!(rt.state.graph.edge(&"e_far".into()).is_none());
 }
+
+#[test]
+fn read_only_ports_are_passive_and_show_ports_false_omits_handles_and_trims_flush() {
+    struct App {
+        graph: NodeGraphState,
+        read_only: bool,
+        show_ports: bool,
+    }
+
+    fn view(s: &App, _: &mut Cx<App>) -> El {
+        col().size(800.0, 600.0).child(
+            NodeGraph::new(|a: &mut App| &mut a.graph)
+                .key("ro-ports")
+                .read_only(s.read_only)
+                .show_ports(s.show_ports)
+                .build(&s.graph, [800.0, 600.0]),
+        )
+    }
+
+    let mut graph = NodeGraphState::new().with_default_edge_markers(EdgeMarkers::directed());
+    graph.add_node(basic_node("a", "Alpha", [-200.0, 0.0]));
+    graph.add_node(basic_node("b", "Beta", [80.0, 0.0]));
+    graph.add_edge(GraphEdge::new(
+        "e1",
+        PortEndpoint::new("a", "out"),
+        PortEndpoint::new("b", "in"),
+    ));
+
+    let mut rt = Runtime::new(
+        App { graph, read_only: true, show_ports: true },
+        view,
+        (800.0, 600.0),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+
+    let a_key = node_el_key("ro-ports", &"a".into());
+    let b_key = node_el_key("ro-ports", &"b".into());
+    let a_out = port_el_key("ro-ports", &"a".into(), &"out".into());
+    let b_in = port_el_key("ro-ports", &"b".into(), &"in".into());
+
+    // 1. In read_only(true) with show_ports(true), port elements mount passively without a11y
+    // buttons or Tab focus stops.
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some(a_out.as_str())));
+    let tree = rt.accessibility_json();
+    assert!(find_a11y(&tree, &a_out).is_none());
+    assert!(find_a11y(&tree, &b_in).is_none());
+
+    rt.update(|_, tx| tx.focus(a_key.clone(), true));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.presented_focus_key(), Some(a_key.as_str()));
+    rt.key(KeyEvent { key: Key::Tab, mods: Mods::default() });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.presented_focus_key(), Some(b_key.as_str()));
+
+    let tip_x_with_ports = rt
+        .state
+        .graph
+        .edges_shape()
+        .get()
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            rune::shape::Op::Fill { points, .. } => {
+                points.iter().map(|p| p[0]).reduce(f32::max)
+            }
+            _ => None,
+        })
+        .reduce(f32::max)
+        .expect("arrow marker fill with ports");
+
+    // 2. With show_ports(false), no port elements mount and the marker tip reaches the node border.
+    rt.update(|s, _| s.show_ports = false);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some(a_out.as_str())));
+    assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some(b_in.as_str())));
+    let tip_x_flush = rt
+        .state
+        .graph
+        .edges_shape()
+        .get()
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            rune::shape::Op::Fill { points, .. } => {
+                points.iter().map(|p| p[0]).reduce(f32::max)
+            }
+            _ => None,
+        })
+        .reduce(f32::max)
+        .expect("arrow marker fill without ports");
+    let b_left = rt.state.graph.world_to_screen([80.0, 0.0])[0];
+    assert!(
+        tip_x_flush > tip_x_with_ports + 1.0 && (tip_x_flush - b_left).abs() < 1.0,
+        "expected flush tip near {b_left}, got {tip_x_flush} (with ports: {tip_x_with_ports})"
+    );
+}
