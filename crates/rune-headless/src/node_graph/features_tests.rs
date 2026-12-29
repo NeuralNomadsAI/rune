@@ -758,3 +758,66 @@ fn reparent_unparent_preserves_child_to_root_f32_addition_order() {
     // Child-to-root: (-16_777_216.0 + 1.0) + 16_777_216.0 = 1.0; top-down rounds to 0.0.
     assert_eq!(child.position, [1.0, 0.0]);
 }
+
+#[test]
+fn node_graph_rtl_keeps_nodes_ports_and_labels_physically_aligned() {
+    struct App {
+        graph: NodeGraphState,
+    }
+
+    fn view(s: &App, _: &mut Cx<App>) -> El {
+        col().dir(rune::Direction::Rtl).size(800.0, 600.0).child(
+            NodeGraph::new(|a: &mut App| &mut a.graph)
+                .key("rtl-ng")
+                .build(&s.graph, [800.0, 600.0]),
+        )
+    }
+
+    let mut graph = NodeGraphState::new();
+    graph.add_node(step_node("a", "Source", [-180.0, 20.0]));
+    graph.add_node(step_node("b", "Target", [120.0, 80.0]));
+    let edge = GraphEdge::new("e1", PortEndpoint::new("a", "out"), PortEndpoint::new("b", "in"))
+        .label("next");
+    graph.add_edge(edge.clone());
+
+    let mut rt = Runtime::new(App { graph }, view, (800.0, 600.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+
+    let elems = rt.elements();
+    let rect_of = |key: &str| {
+        elems
+            .iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing element {key}"))
+            .rect
+    };
+
+    for id in ["a", "b"] {
+        let node_id = GraphNodeId::from(id);
+        let pos = rt.state.graph.node(&node_id).unwrap().position;
+        let expected = rt.state.graph.world_to_screen(pos);
+        let actual = rect_of(&node_el_key("rtl-ng", &node_id));
+        assert!(
+            (actual[0] - expected[0]).abs() < 0.5 && (actual[1] - expected[1]).abs() < 0.5,
+            "RTL node {id} rect {actual:?} drifted from screen point {expected:?}"
+        );
+    }
+
+    let out_world = rt.state.graph.port_world_position(&PortEndpoint::new("a", "out")).unwrap();
+    let out_screen = rt.state.graph.world_to_screen(out_world);
+    let out_rect = rect_of(&port_el_key("rtl-ng", &"a".into(), &"out".into()));
+    let out_center = [out_rect[0] + out_rect[2] * 0.5, out_rect[1] + out_rect[3] * 0.5];
+    assert!(
+        (out_center[0] - out_screen[0]).abs() < 0.5 && (out_center[1] - out_screen[1]).abs() < 0.5,
+        "RTL port center {out_center:?} drifted from {out_screen:?}"
+    );
+
+    let mid_world = rt.state.graph.resolve_edge_midpoint(&edge).unwrap();
+    let mid_screen = rt.state.graph.world_to_screen(mid_world);
+    let lbl_rect = rect_of(&edge_label_el_key("rtl-ng", &edge.id));
+    let lbl_center = [lbl_rect[0] + lbl_rect[2] * 0.5, lbl_rect[1] + lbl_rect[3] * 0.5];
+    assert!(
+        (lbl_center[0] - mid_screen[0]).abs() < 0.5 && (lbl_center[1] - mid_screen[1]).abs() < 0.5,
+        "RTL edge label center {lbl_center:?} drifted from {mid_screen:?}"
+    );
+}

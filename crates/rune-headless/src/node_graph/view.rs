@@ -597,18 +597,21 @@ impl ErasedNodeGraph {
         let grid_layer = canvas_live(state.grid_shape())
             .key([self.key.as_str(), ":grid"].concat())
             .absolute(0.0, 0.0)
+            .unmirrored()
             .size(vw, vh)
             .a11y_hidden();
 
         let edges_layer = canvas_live(state.edges_shape())
             .key([self.key.as_str(), ":edges"].concat())
             .absolute(0.0, 0.0)
+            .unmirrored()
             .size(vw, vh)
             .a11y_hidden();
 
         let world_layer = el()
             .key([self.key.as_str(), ":world"].concat())
             .absolute(ox, oy)
+            .unmirrored()
             .size(1.0, 1.0)
             .origin(0.0, 0.0)
             .scale(scale)
@@ -619,6 +622,7 @@ impl ErasedNodeGraph {
         let overlay_layer = canvas_live(state.overlay_shape())
             .key([self.key.as_str(), ":overlay"].concat())
             .absolute(0.0, 0.0)
+            .unmirrored()
             .size(vw, vh)
             .paint_order(200)
             .a11y_hidden();

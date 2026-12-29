@@ -1,0 +1,1 @@
+- Fixed `NodeGraph` and `zoom_pan::Canvas` under `Direction::Rtl` by marking physically positioned vector layers, world container, nodes, ports, edge labels, and edge stops as `.unmirrored()` so they stay aligned with canvas edges while keeping node body text in RTL.
